@@ -13,15 +13,21 @@ object SoundEffects {
 
     const val SAMPLE_RATE = 44100
 
-    fun generateRightShrinkPcm(durationSec: Double = 0.16, amplitudeGain: Double = 0.42): ShortArray {
+    /**
+     * Non-musical Foley sweep/click effect inspired by kit Foley cues (whoosh/click/swipe)
+     * when speaker frame shrinks toward the right edge.
+     */
+    fun generateRightShrinkPcm(durationSec: Double = 0.17, amplitudeGain: Double = 0.46): ShortArray {
         val count = maxOf(1, (SAMPLE_RATE * durationSec).toInt())
         val pcm = ShortArray(count)
         for (i in 0 until count) {
             val t = i.toDouble() / count.toDouble()
             val env = sin(PI * t).let { it * it }
-            val freq = 580.0 - (340.0 * t)
-            val sample = sin(2.0 * PI * freq * (i.toDouble() / SAMPLE_RATE.toDouble()))
-            pcm[i] = (sample * env * Short.MAX_VALUE * amplitudeGain).toInt().toShort()
+            val sweepFreq = 640.0 - (410.0 * t)
+            val softTap = if (t < 0.25) sin(2.0 * PI * 920.0 * (i.toDouble() / SAMPLE_RATE.toDouble())) * (1.0 - t * 4.0) * 0.35 else 0.0
+            val tone = sin(2.0 * PI * sweepFreq * (i.toDouble() / SAMPLE_RATE.toDouble()))
+            val combined = (tone * 0.78 + softTap) * env * amplitudeGain
+            pcm[i] = (combined * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
         return pcm
     }
@@ -54,7 +60,7 @@ object SoundEffects {
 
             track.write(pcm, 0, pcm.size)
             track.play()
-            delay(180L)
+            delay(190L)
             track.stop()
             track.release()
         } catch (_: Throwable) {

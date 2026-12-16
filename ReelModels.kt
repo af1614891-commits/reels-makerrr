@@ -5,8 +5,9 @@ import kotlin.math.max
 import kotlin.math.min
 
 enum class SpeechVisualTheme {
-    REFLECTION,
-    VERSE
+    WARM_EDITORIAL,
+    VERSE_GOLD,
+    REFLECTION_EMERALD
 }
 
 data class CaptionChunk(
@@ -16,13 +17,15 @@ data class CaptionChunk(
     val endMs: Long,
     val isQuranVerse: Boolean = false,
     val highlightWordIndex: Int = 0,
-    val visualTheme: SpeechVisualTheme = SpeechVisualTheme.REFLECTION,
+    val visualTheme: SpeechVisualTheme = SpeechVisualTheme.WARM_EDITORIAL,
     val shrinkRightOnEnd: Boolean = false
 )
 
 data class CandidateReel(
     val id: String,
     val indexNumber: Int,
+    val title: String,
+    val hook: String,
     val startMs: Long,
     val endMs: Long,
     val scorePercent: Int,
@@ -100,14 +103,18 @@ object ReelExtractorEngine {
                 durationMs = actualSpan
             )
 
-            val score = (85 + ((i * 4) % 13)).coerceIn(80, 98)
+            val hookText = chunks.firstOrNull()?.words?.joinToString(" ")
+                ?: "نقطة محورية ${i + 1}"
+            val score = (86 + ((i * 4) % 12)).coerceIn(80, 98)
             val reason = aiMatch?.second?.takeIf { it.isNotBlank() }
-                ?: "نطاق زمني مختار تلقائياً حسب مدة الفيديو"
+                ?: "نطاق زمني مختار بأسلوب النور الهادي"
 
             results.add(
                 CandidateReel(
                     id = "REEL_${i + 1}",
                     indexNumber = i + 1,
+                    title = "الريل ${i + 1} • ${formatTime(segStart)}",
+                    hook = hookText,
                     startMs = segStart,
                     endMs = segStart + actualSpan,
                     scorePercent = score,
@@ -179,7 +186,7 @@ object ReelExtractorEngine {
                 ((i + 1) % shrinkEveryNChunks == 0) &&
                 (i < groups.lastIndex)
 
-            val theme = if (isVerse) SpeechVisualTheme.VERSE else SpeechVisualTheme.REFLECTION
+            val theme = if (isVerse) SpeechVisualTheme.VERSE_GOLD else SpeechVisualTheme.WARM_EDITORIAL
             val highlightIdx = if (words.size >= 3) 1 else 0
 
             CaptionChunk(

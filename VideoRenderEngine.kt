@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -34,6 +35,17 @@ object VideoRenderEngine {
     private const val FPS = 30
     private const val AUDIO_SAMPLE_RATE = 44100
     private const val AUDIO_CHANNEL_COUNT = 1
+
+    // Warm Editorial ("النور الهادي") palette tokens
+    private val COLOR_BG_PARCHMENT = Color.parseColor("#FAF7F2")
+    private val COLOR_BG_SAND = Color.parseColor("#EFE8DC")
+    private val COLOR_DARK_EMERALD_BG = Color.parseColor("#0E2A22")
+    private val COLOR_INK_SLATE = Color.parseColor("#1E293B")
+    private val COLOR_PRIMARY_EMERALD = Color.parseColor("#1B5E4B")
+    private val COLOR_ACCENT_GOLD = Color.parseColor("#C59B38")
+    private val COLOR_VERSE_GOLD_BRIGHT = Color.parseColor("#F0C964")
+    private val COLOR_TERRACOTTA = Color.parseColor("#B45309")
+    private val COLOR_CARD_WHITE = Color.parseColor("#FFFFFF")
 
     fun getSourceDurationMs(context: Context, uri: Uri): Long {
         val retriever = MediaMetadataRetriever()
@@ -96,30 +108,34 @@ object VideoRenderEngine {
             val canvasBitmap = Bitmap.createBitmap(OUT_WIDTH, OUT_HEIGHT, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(canvasBitmap)
 
-            // Pre-cached background & reusable paints to keep 1080p @ 30fps fast
-            val bgBitmap = createBaseBackgroundBitmap()
+            // Pre-cached Warm Editorial ("النور الهادي") background + GPU-safe paper stipple grain
+            val lightBgBitmap = createWarmEditorialBackground(darkMode = false)
+            val darkVerseBgBitmap = createWarmEditorialBackground(darkMode = true)
             val argbBuffer = IntArray(OUT_WIDTH * OUT_HEIGHT)
             val nv12Buffer = ByteArray(OUT_WIDTH * OUT_HEIGHT * 3 / 2)
+
             val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             val graphicStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 7f
+                strokeWidth = 6f
             }
             val speakerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 6f
+                strokeWidth = 5f
             }
-            val captionCardPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-            val captionAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 3f
+            }
             val activeWordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textAlign = Paint.Align.CENTER
                 isFakeBoldText = true
             }
-            val inactiveWordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val wordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textAlign = Paint.Align.CENTER
             }
 
-            // Cache decoded source frame every ~120ms so 30fps compositing stays swift
             var cachedSourceBitmap: Bitmap? = null
             var cachedSampleBucket = Long.MIN_VALUE
 
@@ -147,9 +163,10 @@ object VideoRenderEngine {
 
                 val shrinkRight = activeChunk?.shrinkRightOnEnd == true && absMs >= (activeChunk.endMs - 300L)
 
-                drawReelFrameFast(
+                drawWarmEditorialFrame(
                     canvas = canvas,
-                    bgBitmap = bgBitmap,
+                    lightBgBitmap = lightBgBitmap,
+                    darkVerseBgBitmap = darkVerseBgBitmap,
                     sourceFrame = cachedSourceBitmap,
                     chunk = activeChunk,
                     shrinkRight = shrinkRight,
@@ -158,10 +175,10 @@ object VideoRenderEngine {
                     bitmapPaint = bitmapPaint,
                     graphicStrokePaint = graphicStrokePaint,
                     speakerBorderPaint = speakerBorderPaint,
-                    captionCardPaint = captionCardPaint,
-                    captionAccentPaint = captionAccentPaint,
+                    pillPaint = pillPaint,
+                    pillBorderPaint = pillBorderPaint,
                     activeWordPaint = activeWordPaint,
-                    inactiveWordPaint = inactiveWordPaint
+                    wordPaint = wordPaint
                 )
 
                 fastArgbToNv12Into(canvasBitmap, argbBuffer, nv12Buffer, OUT_WIDTH, OUT_HEIGHT)
@@ -215,7 +232,8 @@ object VideoRenderEngine {
             }
 
             cachedSourceBitmap?.recycle()
-            bgBitmap.recycle()
+            lightBgBitmap.recycle()
+            darkVerseBgBitmap.recycle()
             canvasBitmap.recycle()
 
             if (muxerStarted) {
@@ -248,7 +266,7 @@ object VideoRenderEngine {
             onProgress(1f)
             RenderedClipResult(
                 clipId = candidate.id,
-                label = "${candidate.id} • ${ReelExtractorEngine.formatTime(candidate.startMs)} - ${ReelExtractorEngine.formatTime(candidate.endMs)} (1080p 30fps)",
+                label = "${candidate.id} • ${ReelExtractorEngine.formatTime(candidate.startMs)} - ${ReelExtractorEngine.formatTime(candidate.endMs)} (1080p 30fps • النور الهادي)",
                 outputPath = outFile.absolutePath,
                 durationSec = maxOf(1L, candidate.durationMs / 1000L)
             )
@@ -269,36 +287,88 @@ object VideoRenderEngine {
         }
     }
 
-    private fun createBaseBackgroundBitmap(): Bitmap {
+    private fun createWarmEditorialBackground(darkMode: Boolean): Bitmap {
         val bmp = Bitmap.createBitmap(OUT_WIDTH, OUT_HEIGHT, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, 0f, OUT_HEIGHT.toFloat(),
-                intArrayOf(
-                    Color.parseColor("#070B14"),
-                    Color.parseColor("#0F1A2E"),
-                    Color.parseColor("#060911")
-                ),
-                null,
-                Shader.TileMode.CLAMP
-            )
-        }
-        c.drawRect(0f, 0f, OUT_WIDTH.toFloat(), OUT_HEIGHT.toFloat(), bgPaint)
 
-        // Subtle non-emoji architectural grid accents
+        if (!darkMode) {
+            c.drawColor(COLOR_BG_PARCHMENT)
+
+            val emeraldWash = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    OUT_WIDTH * 0.85f,
+                    OUT_HEIGHT * 0.14f,
+                    760f,
+                    intArrayOf(Color.parseColor("#241B5E4B"), Color.TRANSPARENT),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            c.drawCircle(OUT_WIDTH * 0.85f, OUT_HEIGHT * 0.14f, 760f, emeraldWash)
+
+            val goldWash = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    OUT_WIDTH * 0.16f,
+                    OUT_HEIGHT * 0.84f,
+                    680f,
+                    intArrayOf(Color.parseColor("#2EC59B38"), Color.TRANSPARENT),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            c.drawCircle(OUT_WIDTH * 0.16f, OUT_HEIGHT * 0.84f, 680f, goldWash)
+        } else {
+            c.drawColor(COLOR_DARK_EMERALD_BG)
+            val nightGoldWash = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    OUT_WIDTH * 0.5f,
+                    OUT_HEIGHT * 0.45f,
+                    820f,
+                    intArrayOf(Color.parseColor("#33F0C964"), Color.TRANSPARENT),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            c.drawCircle(OUT_WIDTH * 0.5f, OUT_HEIGHT * 0.45f, 820f, nightGoldWash)
+        }
+
+        // Subtle architectural grid & stipple paper texture (GPU-safe, no blur)
         val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#18253C")
+            color = if (darkMode) Color.parseColor("#14FAF7F2") else Color.parseColor("#121E293B")
             strokeWidth = 2f
         }
-        c.drawLine(72f, 250f, OUT_WIDTH - 72f, 250f, gridPaint)
-        c.drawLine(72f, 1220f, OUT_WIDTH - 72f, 1220f, gridPaint)
+        val step = 120f
+        var x = step
+        while (x < OUT_WIDTH) {
+            c.drawLine(x, 0f, x, OUT_HEIGHT.toFloat(), gridPaint)
+            x += step
+        }
+        var y = step
+        while (y < OUT_HEIGHT) {
+            c.drawLine(0f, y, OUT_WIDTH.toFloat(), y, gridPaint)
+            y += step
+        }
+
+        val stipplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (darkMode) Color.parseColor("#18FAF7F2") else Color.parseColor("#121E293B")
+        }
+        var sy = 24f
+        while (sy < OUT_HEIGHT) {
+            var sx = 24f
+            while (sx < OUT_WIDTH) {
+                c.drawCircle(sx, sy, 2.2f, stipplePaint)
+                sx += 48f
+            }
+            sy += 48f
+        }
+
         return bmp
     }
 
-    private fun drawReelFrameFast(
+    private fun drawWarmEditorialFrame(
         canvas: Canvas,
-        bgBitmap: Bitmap,
+        lightBgBitmap: Bitmap,
+        darkVerseBgBitmap: Bitmap,
         sourceFrame: Bitmap?,
         chunk: CaptionChunk?,
         shrinkRight: Boolean,
@@ -307,18 +377,18 @@ object VideoRenderEngine {
         bitmapPaint: Paint,
         graphicStrokePaint: Paint,
         speakerBorderPaint: Paint,
-        captionCardPaint: Paint,
-        captionAccentPaint: Paint,
+        pillPaint: Paint,
+        pillBorderPaint: Paint,
         activeWordPaint: Paint,
-        inactiveWordPaint: Paint
+        wordPaint: Paint
     ) {
-        canvas.drawBitmap(bgBitmap, 0f, 0f, bitmapPaint)
-
         val isVerse = chunk?.isQuranVerse == true
-        val accentColor = if (isVerse) Color.parseColor("#F59E0B") else Color.parseColor("#38BDF8")
-        val brightAccent = if (isVerse) Color.parseColor("#FDE68A") else Color.parseColor("#7DD3FC")
+        canvas.drawBitmap(if (isVerse) darkVerseBgBitmap else lightBgBitmap, 0f, 0f, bitmapPaint)
 
-        // Non-emoji geometric motion graphic synchronized with speech rhythm
+        val accentColor = if (isVerse) COLOR_VERSE_GOLD_BRIGHT else COLOR_PRIMARY_EMERALD
+        val secondaryGold = COLOR_ACCENT_GOLD
+
+        // Aniconic geometric motion indicator (Noor orb & orbit ring, zero emojis)
         val phase = ((relMs % 1800L) / 1800.0) * 2.0 * PI
         graphicStrokePaint.color = accentColor
         val cx = 148f
@@ -333,9 +403,9 @@ object VideoRenderEngine {
             graphicStrokePaint
         )
 
-        // Static speaker frame (zero zoom oscillation), shrinks toward right edge with SFX
+        // Static speaker frame (zero zoom jitter), smoothly shrinks right when triggered
         val boxWidth = if (shrinkRight) OUT_WIDTH * 0.56f else OUT_WIDTH * 0.88f
-        val boxHeight = OUT_HEIGHT * 0.34f
+        val boxHeight = OUT_HEIGHT * 0.32f
         val left = if (shrinkRight) (OUT_WIDTH - boxWidth - 48f) else ((OUT_WIDTH - boxWidth) / 2f)
         val top = OUT_HEIGHT * 0.22f
         val speakerRect = RectF(left, top, left + boxWidth, top + boxHeight)
@@ -359,48 +429,49 @@ object VideoRenderEngine {
             canvas.restore()
         }
 
-        speakerBorderPaint.color = accentColor
-        canvas.drawRoundRect(speakerRect, 32f, 32f, speakerBorderPaint)
+        speakerBorderPaint.color = if (isVerse) COLOR_VERSE_GOLD_BRIGHT else secondaryGold
+        canvas.drawRoundRect(speakerRect, 36f, 36f, speakerBorderPaint)
 
-        // Caption card with smooth verse highlight & active word emphasis (2 to 4 words)
-        val captionRect = RectF(64f, OUT_HEIGHT * 0.65f, OUT_WIDTH - 64f, OUT_HEIGHT * 0.83f)
-        captionCardPaint.color = if (isVerse) Color.parseColor("#2A1B05") else Color.parseColor("#111827")
-        canvas.drawRoundRect(captionRect, 30f, 30f, captionCardPaint)
-
-        captionAccentPaint.color = accentColor
-        canvas.drawRoundRect(
-            RectF(captionRect.left + 24f, captionRect.top + 18f, captionRect.right - 24f, captionRect.top + 26f),
-            4f,
-            4f,
-            captionAccentPaint
-        )
-
+        // Kinetic & KaraokeQuote style caption stage (2-4 words, active word spotlight/pill)
+        val captionZone = RectF(56f, OUT_HEIGHT * 0.62f, OUT_WIDTH - 56f, OUT_HEIGHT * 0.84f)
         val words = chunk?.words.orEmpty()
         if (words.isNotEmpty() && chunk != null) {
             val span = maxOf(1L, chunk.endMs - chunk.startMs)
             val progressInChunk = ((absMs - chunk.startMs).toFloat() / span.toFloat()).coerceIn(0f, 0.999f)
             val activeIdx = minOf(words.lastIndex, (progressInChunk * words.size).toInt())
 
-            val baseSize = if (isVerse) 64f else 68f
-            activeWordPaint.color = brightAccent
-            activeWordPaint.textSize = baseSize * 1.12f
+            val baseFontSize = if (isVerse) 74f else 72f
+            wordPaint.textSize = baseFontSize
+            wordPaint.typeface = if (isVerse) Typeface.SERIF else Typeface.SANS_SERIF
+            wordPaint.color = if (isVerse) Color.parseColor("#FAF7F2") else COLOR_INK_SLATE
+
+            activeWordPaint.textSize = baseFontSize * 1.12f
             activeWordPaint.typeface = if (isVerse) Typeface.SERIF else Typeface.SANS_SERIF
+            activeWordPaint.color = if (isVerse) COLOR_VERSE_GOLD_BRIGHT else COLOR_PRIMARY_EMERALD
 
-            inactiveWordPaint.color = if (isVerse) Color.parseColor("#F5D08A") else Color.parseColor("#F8FAFC")
-            inactiveWordPaint.textSize = baseSize
-            inactiveWordPaint.typeface = if (isVerse) Typeface.SERIF else Typeface.SANS_SERIF
+            val fullLine = words.joinToString(" ")
+            val lineWidth = wordPaint.measureText(fullLine).coerceAtLeast(180f)
+            val pillWidth = minOf(OUT_WIDTH - 96f, lineWidth + 72f)
+            val pillHeight = 148f
+            val pillLeft = (OUT_WIDTH - pillWidth) / 2f
+            val pillTop = captionZone.centerY() - pillHeight / 2f
+            val pillRect = RectF(pillLeft, pillTop, pillLeft + pillWidth, pillTop + pillHeight)
 
-            val lineText = words.joinToString(" ")
-            val yPos = captionRect.centerY() - ((activeWordPaint.descent() + activeWordPaint.ascent()) / 2f) + 12f
-            val paintToUse = if (activeIdx == chunk.highlightWordIndex || isVerse) activeWordPaint else inactiveWordPaint
-            canvas.drawText(lineText, captionRect.centerX(), yPos, paintToUse)
+            pillPaint.color = if (isVerse) Color.parseColor("#99241B05") else Color.parseColor("#E6FFFFFF")
+            pillBorderPaint.color = if (isVerse) Color.parseColor("#BFF0C964") else Color.parseColor("#59C59B38")
+            canvas.drawRoundRect(pillRect, 32f, 32f, pillPaint)
+            canvas.drawRoundRect(pillRect, 32f, 32f, pillBorderPaint)
+
+            val yPos = pillRect.centerY() - ((activeWordPaint.descent() + activeWordPaint.ascent()) / 2f)
+            val useHighlight = activeIdx == chunk.highlightWordIndex || isVerse
+            canvas.drawText(fullLine, pillRect.centerX(), yPos, if (useHighlight) activeWordPaint else wordPaint)
         }
     }
 
     private fun encodeShrinkSfxTrack(outputFile: File, candidate: CandidateReel): Boolean {
         val totalSamples = maxOf(1, ((candidate.durationMs / 1000.0) * AUDIO_SAMPLE_RATE).toInt())
         val mixBuffer = DoubleArray(totalSamples)
-        val sfxPcm = SoundEffects.generateRightShrinkPcm(durationSec = 0.16, amplitudeGain = 0.48)
+        val sfxPcm = SoundEffects.generateRightShrinkPcm(durationSec = 0.17, amplitudeGain = 0.48)
 
         for (chunk in candidate.chunks) {
             if (chunk.shrinkRightOnEnd) {
@@ -424,7 +495,7 @@ object VideoRenderEngine {
                 AUDIO_CHANNEL_COUNT
             ).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
             }
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
