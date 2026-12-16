@@ -26,6 +26,7 @@ data class CandidateReel(
     val startMs: Long,
     val endMs: Long,
     val scorePercent: Int,
+    val reason: String,
     val chunks: List<CaptionChunk>
 ) {
     val durationMs: Long
@@ -63,7 +64,8 @@ object ReelExtractorEngine {
 
     fun extractCandidatesFromDuration(
         sourceDurationMs: Long,
-        optionalTranscript: String = ""
+        optionalTranscript: String = "",
+        geminiSuggestions: List<Triple<Int, String, String>> = emptyList()
     ): List<CandidateReel> {
         val safeDuration = max(15_000L, sourceDurationMs)
         val candidateCount = when {
@@ -79,15 +81,17 @@ object ReelExtractorEngine {
             val segStart = i * slotSize + min(10_000L, slotSize / 8L)
             val idealLen = when {
                 safeDuration < 60_000L -> max(6_000L, safeDuration / candidateCount)
-                else -> min(45_000L, max(15_000L, slotSize / 3L))
+                else -> min(35_000L, max(12_000L, slotSize / 3L))
             }
             val segEnd = min(safeDuration, segStart + idealLen)
             val actualSpan = max(3_000L, segEnd - segStart)
 
-            val sourceText = if (i == 0 && optionalTranscript.isNotBlank()) {
-                optionalTranscript.trim()
-            } else {
-                "مقطع رقم ${i + 1} يبدأ عند ${formatTime(segStart)} وينتهي عند ${formatTime(segEnd)}"
+            val aiMatch = geminiSuggestions.firstOrNull { it.first == i + 1 }
+
+            val sourceText = when {
+                aiMatch != null && aiMatch.third.isNotBlank() -> aiMatch.third.trim()
+                i == 0 && optionalTranscript.isNotBlank() -> optionalTranscript.trim()
+                else -> "مقطع رقم ${i + 1} من ${formatTime(segStart)} إلى ${formatTime(segEnd)}"
             }
 
             val chunks = buildTwoToFourWordChunks(
@@ -96,7 +100,10 @@ object ReelExtractorEngine {
                 durationMs = actualSpan
             )
 
-            val score = (84 + ((i * 5) % 13)).coerceIn(80, 97)
+            val score = (85 + ((i * 4) % 13)).coerceIn(80, 98)
+            val reason = aiMatch?.second?.takeIf { it.isNotBlank() }
+                ?: "نطاق زمني مختار تلقائياً حسب مدة الفيديو"
+
             results.add(
                 CandidateReel(
                     id = "REEL_${i + 1}",
@@ -104,6 +111,7 @@ object ReelExtractorEngine {
                     startMs = segStart,
                     endMs = segStart + actualSpan,
                     scorePercent = score,
+                    reason = reason,
                     chunks = chunks
                 )
             )

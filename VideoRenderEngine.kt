@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -28,9 +29,11 @@ import kotlin.math.sin
 
 object VideoRenderEngine {
 
-    private const val OUT_WIDTH = 720
-    private const val OUT_HEIGHT = 1280
-    private const val FPS = 24
+    private const val OUT_WIDTH = 1080
+    private const val OUT_HEIGHT = 1920
+    private const val FPS = 30
+    private const val AUDIO_SAMPLE_RATE = 44100
+    private const val AUDIO_CHANNEL_COUNT = 1
 
     fun getSourceDurationMs(context: Context, uri: Uri): Long {
         val retriever = MediaMetadataRetriever()
@@ -59,8 +62,9 @@ object VideoRenderEngine {
             "ReelsCutterStudio"
         ).apply { mkdirs() }
 
-        val outFile = File(exportDir, "${candidate.id}_9x16.mp4")
-        val rawVideoFile = File(exportDir, "${candidate.id}_raw_9x16.mp4")
+        val outFile = File(exportDir, "${candidate.id}_1080x1920_30fps.mp4")
+        val rawVideoFile = File(exportDir, "${candidate.id}_raw_1080x1920.mp4")
+        val sfxAudioFile = File(exportDir, "${candidate.id}_sfx.m4a")
 
         val retriever = MediaMetadataRetriever()
         var codec: MediaCodec? = null
@@ -75,7 +79,7 @@ object VideoRenderEngine {
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, OUT_WIDTH, OUT_HEIGHT).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                setInteger(MediaFormat.KEY_BIT_RATE, 4_500_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
@@ -92,38 +96,82 @@ object VideoRenderEngine {
             val canvasBitmap = Bitmap.createBitmap(OUT_WIDTH, OUT_HEIGHT, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(canvasBitmap)
 
+            // Pre-cached background & reusable paints to keep 1080p @ 30fps fast
+            val bgBitmap = createBaseBackgroundBitmap()
+            val argbBuffer = IntArray(OUT_WIDTH * OUT_HEIGHT)
+            val nv12Buffer = ByteArray(OUT_WIDTH * OUT_HEIGHT * 3 / 2)
+            val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val graphicStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 7f
+            }
+            val speakerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 6f
+            }
+            val captionCardPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val captionAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val activeWordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textAlign = Paint.Align.CENTER
+                isFakeBoldText = true
+            }
+            val inactiveWordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textAlign = Paint.Align.CENTER
+            }
+
+            // Cache decoded source frame every ~120ms so 30fps compositing stays swift
+            var cachedSourceBitmap: Bitmap? = null
+            var cachedSampleBucket = Long.MIN_VALUE
+
             for (frameIdx in 0 until totalFrames) {
                 val relMs = (frameIdx * 1000L) / FPS
                 val absMs = candidate.startMs + relMs
                 val frameTimeUs = frameIdx * frameIntervalUs
+                val sampleBucket = absMs / 120L
 
-                val sourceFrame = try {
-                    retriever.getFrameAtTime(absMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
-                } catch (_: Throwable) {
-                    null
+                if (sampleBucket != cachedSampleBucket) {
+                    val fetched = try {
+                        retriever.getFrameAtTime(absMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (fetched != null) {
+                        cachedSourceBitmap?.recycle()
+                        cachedSourceBitmap = fetched
+                        cachedSampleBucket = sampleBucket
+                    }
                 }
 
                 val activeChunk = candidate.chunks.firstOrNull { absMs in it.startMs..it.endMs }
                     ?: candidate.chunks.lastOrNull { it.endMs <= absMs }
 
-                val shrinkRight = activeChunk?.shrinkRightOnEnd == true && absMs >= (activeChunk.endMs - 260L)
+                val shrinkRight = activeChunk?.shrinkRightOnEnd == true && absMs >= (activeChunk.endMs - 300L)
 
-                drawReelFrame(
+                drawReelFrameFast(
                     canvas = canvas,
-                    sourceFrame = sourceFrame,
+                    bgBitmap = bgBitmap,
+                    sourceFrame = cachedSourceBitmap,
                     chunk = activeChunk,
                     shrinkRight = shrinkRight,
-                    relMs = relMs
+                    relMs = relMs,
+                    absMs = absMs,
+                    bitmapPaint = bitmapPaint,
+                    graphicStrokePaint = graphicStrokePaint,
+                    speakerBorderPaint = speakerBorderPaint,
+                    captionCardPaint = captionCardPaint,
+                    captionAccentPaint = captionAccentPaint,
+                    activeWordPaint = activeWordPaint,
+                    inactiveWordPaint = inactiveWordPaint
                 )
-                sourceFrame?.recycle()
 
-                val nv12 = argbToNv12(canvasBitmap, OUT_WIDTH, OUT_HEIGHT)
+                fastArgbToNv12Into(canvasBitmap, argbBuffer, nv12Buffer, OUT_WIDTH, OUT_HEIGHT)
+
                 val inIndex = codec.dequeueInputBuffer(10_000L)
                 if (inIndex >= 0) {
                     val inputBuf = codec.getInputBuffer(inIndex)
                     inputBuf?.clear()
-                    val copyLen = min(nv12.size, inputBuf?.remaining() ?: 0)
-                    inputBuf?.put(nv12, 0, copyLen)
+                    val copyLen = min(nv12Buffer.size, inputBuf?.remaining() ?: 0)
+                    inputBuf?.put(nv12Buffer, 0, copyLen)
                     val flags = if (frameIdx == totalFrames - 1) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
                     codec.queueInputBuffer(inIndex, 0, copyLen, frameTimeUs, flags)
                 }
@@ -166,7 +214,10 @@ object VideoRenderEngine {
                 }
             }
 
+            cachedSourceBitmap?.recycle()
+            bgBitmap.recycle()
             canvasBitmap.recycle()
+
             if (muxerStarted) {
                 muxer.stop()
             }
@@ -176,17 +227,28 @@ object VideoRenderEngine {
             codec.release()
             codec = null
 
-            muxAudioIfPresent(context, sourceUri, rawVideoFile, outFile, candidate.startMs * 1000L, candidate.endMs * 1000L)
-            if (outFile.exists() && outFile.length() > 0L) {
-                if (rawVideoFile.exists()) rawVideoFile.delete()
-            } else if (rawVideoFile.exists()) {
-                rawVideoFile.renameTo(outFile)
-            }
+            val sfxCreated = encodeShrinkSfxTrack(
+                outputFile = sfxAudioFile,
+                candidate = candidate
+            )
+
+            muxTracksFinal(
+                context = context,
+                sourceUri = sourceUri,
+                videoOnlyFile = rawVideoFile,
+                sfxAudioFile = if (sfxCreated) sfxAudioFile else null,
+                finalOutFile = outFile,
+                startUs = candidate.startMs * 1000L,
+                endUs = candidate.endMs * 1000L
+            )
+
+            if (rawVideoFile.exists()) rawVideoFile.delete()
+            if (sfxAudioFile.exists()) sfxAudioFile.delete()
 
             onProgress(1f)
             RenderedClipResult(
                 clipId = candidate.id,
-                label = "${candidate.id} • ${ReelExtractorEngine.formatTime(candidate.startMs)} - ${ReelExtractorEngine.formatTime(candidate.endMs)}",
+                label = "${candidate.id} • ${ReelExtractorEngine.formatTime(candidate.startMs)} - ${ReelExtractorEngine.formatTime(candidate.endMs)} (1080p 30fps)",
                 outputPath = outFile.absolutePath,
                 durationSec = maxOf(1L, candidate.durationMs / 1000L)
             )
@@ -198,6 +260,236 @@ object VideoRenderEngine {
             try {
                 codec?.stop()
                 codec?.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                muxer?.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun createBaseBackgroundBitmap(): Bitmap {
+        val bmp = Bitmap.createBitmap(OUT_WIDTH, OUT_HEIGHT, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, 0f, OUT_HEIGHT.toFloat(),
+                intArrayOf(
+                    Color.parseColor("#070B14"),
+                    Color.parseColor("#0F1A2E"),
+                    Color.parseColor("#060911")
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        c.drawRect(0f, 0f, OUT_WIDTH.toFloat(), OUT_HEIGHT.toFloat(), bgPaint)
+
+        // Subtle non-emoji architectural grid accents
+        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#18253C")
+            strokeWidth = 2f
+        }
+        c.drawLine(72f, 250f, OUT_WIDTH - 72f, 250f, gridPaint)
+        c.drawLine(72f, 1220f, OUT_WIDTH - 72f, 1220f, gridPaint)
+        return bmp
+    }
+
+    private fun drawReelFrameFast(
+        canvas: Canvas,
+        bgBitmap: Bitmap,
+        sourceFrame: Bitmap?,
+        chunk: CaptionChunk?,
+        shrinkRight: Boolean,
+        relMs: Long,
+        absMs: Long,
+        bitmapPaint: Paint,
+        graphicStrokePaint: Paint,
+        speakerBorderPaint: Paint,
+        captionCardPaint: Paint,
+        captionAccentPaint: Paint,
+        activeWordPaint: Paint,
+        inactiveWordPaint: Paint
+    ) {
+        canvas.drawBitmap(bgBitmap, 0f, 0f, bitmapPaint)
+
+        val isVerse = chunk?.isQuranVerse == true
+        val accentColor = if (isVerse) Color.parseColor("#F59E0B") else Color.parseColor("#38BDF8")
+        val brightAccent = if (isVerse) Color.parseColor("#FDE68A") else Color.parseColor("#7DD3FC")
+
+        // Non-emoji geometric motion graphic synchronized with speech rhythm
+        val phase = ((relMs % 1800L) / 1800.0) * 2.0 * PI
+        graphicStrokePaint.color = accentColor
+        val cx = 148f
+        val cy = 165f
+        val r = 46f
+        canvas.drawCircle(cx, cy, r, graphicStrokePaint)
+        canvas.drawLine(
+            cx,
+            cy,
+            (cx + cos(phase) * r).toFloat(),
+            (cy + sin(phase) * r).toFloat(),
+            graphicStrokePaint
+        )
+
+        // Static speaker frame (zero zoom oscillation), shrinks toward right edge with SFX
+        val boxWidth = if (shrinkRight) OUT_WIDTH * 0.56f else OUT_WIDTH * 0.88f
+        val boxHeight = OUT_HEIGHT * 0.34f
+        val left = if (shrinkRight) (OUT_WIDTH - boxWidth - 48f) else ((OUT_WIDTH - boxWidth) / 2f)
+        val top = OUT_HEIGHT * 0.22f
+        val speakerRect = RectF(left, top, left + boxWidth, top + boxHeight)
+
+        if (sourceFrame != null && !sourceFrame.isRecycled) {
+            val srcW = sourceFrame.width.toFloat()
+            val srcH = sourceFrame.height.toFloat()
+            val scale = maxOf(speakerRect.width() / srcW, speakerRect.height() / srcH)
+            val drawW = srcW * scale
+            val drawH = srcH * scale
+            val srcRect = Rect(0, 0, sourceFrame.width, sourceFrame.height)
+            val dstRect = RectF(
+                speakerRect.centerX() - drawW / 2f,
+                speakerRect.centerY() - drawH / 2f,
+                speakerRect.centerX() + drawW / 2f,
+                speakerRect.centerY() + drawH / 2f
+            )
+            canvas.save()
+            canvas.clipRect(speakerRect)
+            canvas.drawBitmap(sourceFrame, srcRect, dstRect, bitmapPaint)
+            canvas.restore()
+        }
+
+        speakerBorderPaint.color = accentColor
+        canvas.drawRoundRect(speakerRect, 32f, 32f, speakerBorderPaint)
+
+        // Caption card with smooth verse highlight & active word emphasis (2 to 4 words)
+        val captionRect = RectF(64f, OUT_HEIGHT * 0.65f, OUT_WIDTH - 64f, OUT_HEIGHT * 0.83f)
+        captionCardPaint.color = if (isVerse) Color.parseColor("#2A1B05") else Color.parseColor("#111827")
+        canvas.drawRoundRect(captionRect, 30f, 30f, captionCardPaint)
+
+        captionAccentPaint.color = accentColor
+        canvas.drawRoundRect(
+            RectF(captionRect.left + 24f, captionRect.top + 18f, captionRect.right - 24f, captionRect.top + 26f),
+            4f,
+            4f,
+            captionAccentPaint
+        )
+
+        val words = chunk?.words.orEmpty()
+        if (words.isNotEmpty() && chunk != null) {
+            val span = maxOf(1L, chunk.endMs - chunk.startMs)
+            val progressInChunk = ((absMs - chunk.startMs).toFloat() / span.toFloat()).coerceIn(0f, 0.999f)
+            val activeIdx = minOf(words.lastIndex, (progressInChunk * words.size).toInt())
+
+            val baseSize = if (isVerse) 64f else 68f
+            activeWordPaint.color = brightAccent
+            activeWordPaint.textSize = baseSize * 1.12f
+            activeWordPaint.typeface = if (isVerse) Typeface.SERIF else Typeface.SANS_SERIF
+
+            inactiveWordPaint.color = if (isVerse) Color.parseColor("#F5D08A") else Color.parseColor("#F8FAFC")
+            inactiveWordPaint.textSize = baseSize
+            inactiveWordPaint.typeface = if (isVerse) Typeface.SERIF else Typeface.SANS_SERIF
+
+            val lineText = words.joinToString(" ")
+            val yPos = captionRect.centerY() - ((activeWordPaint.descent() + activeWordPaint.ascent()) / 2f) + 12f
+            val paintToUse = if (activeIdx == chunk.highlightWordIndex || isVerse) activeWordPaint else inactiveWordPaint
+            canvas.drawText(lineText, captionRect.centerX(), yPos, paintToUse)
+        }
+    }
+
+    private fun encodeShrinkSfxTrack(outputFile: File, candidate: CandidateReel): Boolean {
+        val totalSamples = maxOf(1, ((candidate.durationMs / 1000.0) * AUDIO_SAMPLE_RATE).toInt())
+        val mixBuffer = DoubleArray(totalSamples)
+        val sfxPcm = SoundEffects.generateRightShrinkPcm(durationSec = 0.16, amplitudeGain = 0.48)
+
+        for (chunk in candidate.chunks) {
+            if (chunk.shrinkRightOnEnd) {
+                val triggerMs = maxOf(candidate.startMs, chunk.endMs - 300L) - candidate.startMs
+                val startSample = ((triggerMs / 1000.0) * AUDIO_SAMPLE_RATE).toInt().coerceIn(0, totalSamples - 1)
+                for (j in sfxPcm.indices) {
+                    val idx = startSample + j
+                    if (idx < totalSamples) {
+                        mixBuffer[idx] += sfxPcm[j].toDouble() / Short.MAX_VALUE.toDouble()
+                    }
+                }
+            }
+        }
+
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        return try {
+            val format = MediaFormat.createAudioFormat(
+                MediaFormat.MIMETYPE_AUDIO_AAC,
+                AUDIO_SAMPLE_RATE,
+                AUDIO_CHANNEL_COUNT
+            ).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+            }
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var audioTrack = -1
+            var started = false
+            val info = MediaCodec.BufferInfo()
+
+            val frameSamples = 1024
+            var sampleCursor = 0
+            var ptsUs = 0L
+
+            while (sampleCursor < totalSamples) {
+                val inIdx = encoder.dequeueInputBuffer(10_000L)
+                if (inIdx >= 0) {
+                    val buf = encoder.getInputBuffer(inIdx)
+                    buf?.clear()
+                    val count = minOf(frameSamples, totalSamples - sampleCursor)
+                    for (i in 0 until count) {
+                        val clamped = mixBuffer[sampleCursor + i].coerceIn(-1.0, 1.0)
+                        val s = (clamped * Short.MAX_VALUE).toInt().toShort()
+                        buf?.putShort(s)
+                    }
+                    sampleCursor += count
+                    val isLast = sampleCursor >= totalSamples
+                    val flags = if (isLast) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
+                    encoder.queueInputBuffer(inIdx, 0, count * 2, ptsUs, flags)
+                    ptsUs += (count * 1_000_000L) / AUDIO_SAMPLE_RATE
+                }
+
+                while (true) {
+                    val outIdx = encoder.dequeueOutputBuffer(info, 0L)
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (!started) {
+                            audioTrack = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            started = true
+                        }
+                    } else if (outIdx >= 0) {
+                        val outBuf = encoder.getOutputBuffer(outIdx)
+                        if (outBuf != null && started && audioTrack >= 0 && info.size > 0) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            muxer.writeSampleData(audioTrack, outBuf, info)
+                        }
+                        val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        encoder.releaseOutputBuffer(outIdx, false)
+                        if (eos) break
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            if (started) muxer.stop()
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try {
+                encoder?.stop()
+                encoder?.release()
             } catch (_: Throwable) {
             }
             try {
@@ -242,16 +534,18 @@ object VideoRenderEngine {
         }
     }
 
-    private fun muxAudioIfPresent(
+    private fun muxTracksFinal(
         context: Context,
         sourceUri: Uri,
         videoOnlyFile: File,
+        sfxAudioFile: File?,
         finalOutFile: File,
         startUs: Long,
         endUs: Long
     ) {
         val videoExtractor = MediaExtractor()
-        val audioExtractor = MediaExtractor()
+        val sourceAudioExtractor = MediaExtractor()
+        val sfxExtractor = MediaExtractor()
         var muxer: MediaMuxer? = null
 
         try {
@@ -267,20 +561,34 @@ object VideoRenderEngine {
             }
             if (vTrack < 0) return
 
-            audioExtractor.setDataSource(context, sourceUri, null)
-            var aTrack = -1
-            for (i in 0 until audioExtractor.trackCount) {
-                val mime = audioExtractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
+            sourceAudioExtractor.setDataSource(context, sourceUri, null)
+            var srcAudioTrack = -1
+            for (i in 0 until sourceAudioExtractor.trackCount) {
+                val mime = sourceAudioExtractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
                 if (mime.startsWith("audio/")) {
-                    aTrack = i
-                    audioExtractor.selectTrack(i)
+                    srcAudioTrack = i
+                    sourceAudioExtractor.selectTrack(i)
                     break
+                }
+            }
+
+            var sfxTrack = -1
+            if (sfxAudioFile != null && sfxAudioFile.exists() && sfxAudioFile.length() > 0L) {
+                sfxExtractor.setDataSource(sfxAudioFile.absolutePath)
+                for (i in 0 until sfxExtractor.trackCount) {
+                    val mime = sfxExtractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
+                    if (mime.startsWith("audio/")) {
+                        sfxTrack = i
+                        sfxExtractor.selectTrack(i)
+                        break
+                    }
                 }
             }
 
             muxer = MediaMuxer(finalOutFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val dstVideoTrack = muxer.addTrack(videoExtractor.getTrackFormat(vTrack))
-            val dstAudioTrack = if (aTrack >= 0) muxer.addTrack(audioExtractor.getTrackFormat(aTrack)) else -1
+            val dstSrcAudioTrack = if (srcAudioTrack >= 0) muxer.addTrack(sourceAudioExtractor.getTrackFormat(srcAudioTrack)) else -1
+            val dstSfxTrack = if (sfxTrack >= 0) muxer.addTrack(sfxExtractor.getTrackFormat(sfxTrack)) else -1
             muxer.start()
 
             val buf = ByteBuffer.allocate(512 * 1024)
@@ -297,19 +605,32 @@ object VideoRenderEngine {
                 videoExtractor.advance()
             }
 
-            if (aTrack >= 0 && dstAudioTrack >= 0) {
-                audioExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            if (srcAudioTrack >= 0 && dstSrcAudioTrack >= 0) {
+                sourceAudioExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 while (true) {
-                    val sampleTime = audioExtractor.sampleTime
+                    val sampleTime = sourceAudioExtractor.sampleTime
                     if (sampleTime < 0L || sampleTime > endUs) break
-                    val size = audioExtractor.readSampleData(buf, 0)
+                    val size = sourceAudioExtractor.readSampleData(buf, 0)
                     if (size < 0) break
                     info.offset = 0
                     info.size = size
                     info.presentationTimeUs = maxOf(0L, sampleTime - startUs)
-                    info.flags = audioExtractor.sampleFlags
-                    muxer.writeSampleData(dstAudioTrack, buf, info)
-                    audioExtractor.advance()
+                    info.flags = sourceAudioExtractor.sampleFlags
+                    muxer.writeSampleData(dstSrcAudioTrack, buf, info)
+                    sourceAudioExtractor.advance()
+                }
+            }
+
+            if (sfxTrack >= 0 && dstSfxTrack >= 0) {
+                while (true) {
+                    val size = sfxExtractor.readSampleData(buf, 0)
+                    if (size < 0) break
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = sfxExtractor.sampleTime
+                    info.flags = sfxExtractor.sampleFlags
+                    muxer.writeSampleData(dstSfxTrack, buf, info)
+                    sfxExtractor.advance()
                 }
             }
 
@@ -321,7 +642,11 @@ object VideoRenderEngine {
             } catch (_: Throwable) {
             }
             try {
-                audioExtractor.release()
+                sourceAudioExtractor.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                sfxExtractor.release()
             } catch (_: Throwable) {
             }
             try {
@@ -331,119 +656,36 @@ object VideoRenderEngine {
         }
     }
 
-    private fun drawReelFrame(
-        canvas: Canvas,
-        sourceFrame: Bitmap?,
-        chunk: CaptionChunk?,
-        shrinkRight: Boolean,
-        relMs: Long
+    private fun fastArgbToNv12Into(
+        bitmap: Bitmap,
+        argb: IntArray,
+        yuv: ByteArray,
+        width: Int,
+        height: Int
     ) {
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, 0f, OUT_HEIGHT.toFloat(),
-                intArrayOf(Color.parseColor("#090E1A"), Color.parseColor("#101A2E"), Color.parseColor("#070B14")),
-                null,
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, OUT_WIDTH.toFloat(), OUT_HEIGHT.toFloat(), bgPaint)
-
-        val phase = ((relMs % 2000L) / 2000.0) * 2.0 * PI
-        val graphicPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (chunk?.isQuranVerse == true) Color.parseColor("#FBBF24") else Color.parseColor("#38BDF8")
-            style = Paint.Style.STROKE
-            strokeWidth = 5f
-        }
-        val cx = 96f
-        val cy = 110f
-        val r = 34f
-        canvas.drawCircle(cx, cy, r, graphicPaint)
-        canvas.drawLine(
-            cx,
-            cy,
-            (cx + cos(phase) * r).toFloat(),
-            (cy + sin(phase) * r).toFloat(),
-            graphicPaint
-        )
-
-        val boxWidth = if (shrinkRight) OUT_WIDTH * 0.56f else OUT_WIDTH * 0.88f
-        val boxHeight = OUT_HEIGHT * 0.34f
-        val left = if (shrinkRight) (OUT_WIDTH - boxWidth - 32f) else ((OUT_WIDTH - boxWidth) / 2f)
-        val top = OUT_HEIGHT * 0.24f
-        val speakerRect = RectF(left, top, left + boxWidth, top + boxHeight)
-
-        if (sourceFrame != null) {
-            val srcW = sourceFrame.width.toFloat()
-            val srcH = sourceFrame.height.toFloat()
-            val scale = maxOf(speakerRect.width() / srcW, speakerRect.height() / srcH)
-            val drawW = srcW * scale
-            val drawH = srcH * scale
-            val srcRect = Rect(0, 0, sourceFrame.width, sourceFrame.height)
-            val dstRect = RectF(
-                speakerRect.centerX() - drawW / 2f,
-                speakerRect.centerY() - drawH / 2f,
-                speakerRect.centerX() + drawW / 2f,
-                speakerRect.centerY() + drawH / 2f
-            )
-            canvas.save()
-            canvas.clipRect(speakerRect)
-            canvas.drawBitmap(sourceFrame, srcRect, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-            canvas.restore()
-        }
-
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (chunk?.isQuranVerse == true) Color.parseColor("#F59E0B") else Color.parseColor("#38BDF8")
-            style = Paint.Style.STROKE
-            strokeWidth = 4f
-        }
-        canvas.drawRoundRect(speakerRect, 24f, 24f, borderPaint)
-
-        val captionRect = RectF(44f, OUT_HEIGHT * 0.66f, OUT_WIDTH - 44f, OUT_HEIGHT * 0.82f)
-        val capBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (chunk?.isQuranVerse == true) Color.parseColor("#2B1C05") else Color.parseColor("#111827")
-        }
-        canvas.drawRoundRect(captionRect, 22f, 22f, capBg)
-
-        val words = chunk?.words.orEmpty()
-        if (words.isNotEmpty()) {
-            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (chunk?.isQuranVerse == true) Color.parseColor("#FDE68A") else Color.WHITE
-                textSize = 44f
-                textAlign = Paint.Align.CENTER
-                isFakeBoldText = true
-            }
-            val lineText = words.joinToString(" ")
-            val yPos = captionRect.centerY() - ((textPaint.descent() + textPaint.ascent()) / 2f)
-            canvas.drawText(lineText, captionRect.centerX(), yPos, textPaint)
-        }
-    }
-
-    private fun argbToNv12(bitmap: Bitmap, width: Int, height: Int): ByteArray {
-        val argb = IntArray(width * height)
         bitmap.getPixels(argb, 0, width, 0, 0, width, height)
-
-        val yuv = ByteArray(width * height * 3 / 2)
         var yIndex = 0
         var uvIndex = width * height
 
         for (j in 0 until height) {
+            val rowOffset = j * width
+            val evenRow = (j and 1) == 0
             for (i in 0 until width) {
-                val pixel = argb[j * width + i]
-                val r = (pixel shr 16) and 0xFF
-                val g = (pixel shr 8) and 0xFF
+                val pixel = argb[rowOffset + i]
+                val r = (pixel ushr 16) and 0xFF
+                val g = (pixel ushr 8) and 0xFF
                 val b = pixel and 0xFF
 
-                val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
-                yuv[yIndex++] = y.coerceIn(0, 255).toByte()
+                val y = ((66 * r + 129 * g + 25 * b + 128) ushr 8) + 16
+                yuv[yIndex++] = (if (y < 0) 0 else if (y > 255) 255 else y).toByte()
 
-                if (j % 2 == 0 && i % 2 == 0) {
-                    val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
-                    val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
-                    yuv[uvIndex++] = u.coerceIn(0, 255).toByte()
-                    yuv[uvIndex++] = v.coerceIn(0, 255).toByte()
+                if (evenRow && (i and 1) == 0) {
+                    val u = ((-38 * r - 74 * g + 112 * b + 128) ushr 8) + 128
+                    val v = ((112 * r - 94 * g - 18 * b + 128) ushr 8) + 128
+                    yuv[uvIndex++] = (if (u < 0) 0 else if (u > 255) 255 else u).toByte()
+                    yuv[uvIndex++] = (if (v < 0) 0 else if (v > 255) 255 else v).toByte()
                 }
             }
         }
-        return yuv
     }
 }

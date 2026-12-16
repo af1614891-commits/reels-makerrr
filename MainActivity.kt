@@ -97,11 +97,13 @@ fun SimpleReelsStudioScreen() {
 
     var videoUri by remember { mutableStateOf<Uri?>(null) }
     var sourceDurationMs by remember { mutableLongStateOf(0L) }
+    var geminiApiKey by remember { mutableStateOf("") }
     var transcriptText by remember { mutableStateOf("") }
 
     var candidates by remember { mutableStateOf<List<CandidateReel>>(emptyList()) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
+    var isExtracting by remember { mutableStateOf(false) }
     var isRendering by remember { mutableStateOf(false) }
     var renderProgress by remember { mutableFloatStateOf(0f) }
     var renderStatus by remember { mutableStateOf("") }
@@ -238,9 +240,25 @@ fun SimpleReelsStudioScreen() {
                         }
 
                         OutlinedTextField(
+                            value = geminiApiKey,
+                            onValueChange = { geminiApiKey = it },
+                            label = { Text("مفتاح Gemini API (لترشيح المقاطع وتجهيز الكابتشن)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Color(0xFF38BDF8),
+                                unfocusedBorderColor = Color(0xFF334155),
+                                focusedTextColor = Color(0xFFF8FAFC),
+                                unfocusedTextColor = Color(0xFFF8FAFC),
+                                focusedLabelColor = Color(0xFF38BDF8),
+                                unfocusedLabelColor = Color(0xFF94A3B8)
+                            )
+                        )
+
+                        OutlinedTextField(
                             value = transcriptText,
                             onValueChange = { transcriptText = it },
-                            label = { Text("نص تفريغ اختياري (ضع الآيات بين «...» أو ﴿...﴾)") },
+                            label = { Text("نص تفريغ أو نقاط الفيديو (ضع الآيات بين «...» أو ﴿...﴾)") },
                             minLines = 2,
                             maxLines = 4,
                             modifier = Modifier.fillMaxWidth(),
@@ -257,23 +275,41 @@ fun SimpleReelsStudioScreen() {
                         Button(
                             onClick = {
                                 val uri = videoUri ?: return@Button
-                                val dur = if (sourceDurationMs > 0L) {
-                                    sourceDurationMs
-                                } else {
-                                    VideoRenderEngine.getSourceDurationMs(context, uri).also {
-                                        sourceDurationMs = it
+                                scope.launch {
+                                    isExtracting = true
+                                    val dur = if (sourceDurationMs > 0L) {
+                                        sourceDurationMs
+                                    } else {
+                                        VideoRenderEngine.getSourceDurationMs(context, uri).also {
+                                            sourceDurationMs = it
+                                        }
+                                    }
+                                    val aiSuggestions = if (geminiApiKey.isNotBlank()) {
+                                        GeminiReelAssistant.suggestReelSegments(
+                                            apiKey = geminiApiKey,
+                                            transcriptOrNotes = transcriptText,
+                                            durationMs = dur
+                                        )
+                                    } else {
+                                        emptyList()
+                                    }
+                                    val extracted = ReelExtractorEngine.extractCandidatesFromDuration(
+                                        sourceDurationMs = dur,
+                                        optionalTranscript = transcriptText,
+                                        geminiSuggestions = aiSuggestions
+                                    )
+                                    candidates = extracted
+                                    selectedIds = extracted.map { it.id }.toSet()
+                                    renderedClips = emptyList()
+                                    isExtracting = false
+                                    renderStatus = if (aiSuggestions.isNotEmpty()) {
+                                        "تم ترشيح ${extracted.size} مقاطع بمساعدة Gemini؛ اختر ما تريد رندره."
+                                    } else {
+                                        "تم استخراج ${extracted.size} مقاطع مرشحة؛ اختر ما تريد رندره."
                                     }
                                 }
-                                val extracted = ReelExtractorEngine.extractCandidatesFromDuration(
-                                    sourceDurationMs = dur,
-                                    optionalTranscript = transcriptText
-                                )
-                                candidates = extracted
-                                selectedIds = extracted.map { it.id }.toSet()
-                                renderedClips = emptyList()
-                                renderStatus = "تم استخراج ${extracted.size} مقاطع مرشحة؛ اختر ما تريد رندره."
                             },
-                            enabled = videoUri != null && !isRendering,
+                            enabled = videoUri != null && !isRendering && !isExtracting,
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFFF59E0B),
@@ -283,7 +319,11 @@ fun SimpleReelsStudioScreen() {
                             Icon(imageVector = Icons.Rounded.AutoAwesomeMotion, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "استخراج الفيديوهات اللي تنفع ريلز",
+                                text = if (isExtracting) {
+                                    "جاري استخراج المقاطع..."
+                                } else {
+                                    "استخراج الفيديوهات اللي تنفع ريلز"
+                                },
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -351,7 +391,7 @@ fun SimpleReelsStudioScreen() {
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = "ملاءمة الريلز: ${clip.scorePercent}% • ${clip.chunks.size} مقاطع كابتشن",
+                                            text = "ملاءمة الريلز: ${clip.scorePercent}% • ${clip.reason}",
                                             color = Color(0xFF94A3B8),
                                             fontSize = 11.sp
                                         )
@@ -403,7 +443,7 @@ fun SimpleReelsStudioScreen() {
                                         renderStatus = "تم رندر ${outputs.size} مقطع بنجاح."
                                     }
                                 },
-                                enabled = selectedIds.isNotEmpty() && !isRendering,
+                                enabled = selectedIds.isNotEmpty() && !isRendering && !isExtracting,
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color(0xFF22C55E),

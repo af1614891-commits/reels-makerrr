@@ -11,23 +11,26 @@ import kotlin.math.sin
 
 object SoundEffects {
 
-    suspend fun playRightShrinkSfx() = withContext(Dispatchers.Default) {
-        val sampleRate = 22050
-        val durationSec = 0.15
-        val count = (sampleRate * durationSec).toInt()
-        val pcm = ShortArray(count)
+    const val SAMPLE_RATE = 44100
 
+    fun generateRightShrinkPcm(durationSec: Double = 0.16, amplitudeGain: Double = 0.42): ShortArray {
+        val count = maxOf(1, (SAMPLE_RATE * durationSec).toInt())
+        val pcm = ShortArray(count)
         for (i in 0 until count) {
             val t = i.toDouble() / count.toDouble()
             val env = sin(PI * t).let { it * it }
-            val freq = 520.0 - (300.0 * t)
-            val sample = sin(2.0 * PI * freq * (i.toDouble() / sampleRate.toDouble()))
-            pcm[i] = (sample * env * Short.MAX_VALUE * 0.35).toInt().toShort()
+            val freq = 580.0 - (340.0 * t)
+            val sample = sin(2.0 * PI * freq * (i.toDouble() / SAMPLE_RATE.toDouble()))
+            pcm[i] = (sample * env * Short.MAX_VALUE * amplitudeGain).toInt().toShort()
         }
+        return pcm
+    }
 
+    suspend fun playRightShrinkSfx() = withContext(Dispatchers.Default) {
+        val pcm = generateRightShrinkPcm()
         try {
             val minBuf = AudioTrack.getMinBufferSize(
-                sampleRate,
+                SAMPLE_RATE,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
@@ -41,7 +44,7 @@ object SoundEffects {
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
+                        .setSampleRate(SAMPLE_RATE)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
