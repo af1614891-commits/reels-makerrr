@@ -1,0 +1,54 @@
+name: Build Reels Cutter Studio APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK & Gradle Wrapper
+        uses: android-actions/setup-android@v3
+
+      - name: Assemble flat files into standard Android project tree
+        run: |
+          set -e
+          mkdir -p app/src/main/java/com/ahmed/reelscutterstudio
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+
+          cp app_build.gradle.kts app/build.gradle.kts
+          cp AndroidManifest.xml app/src/main/AndroidManifest.xml
+          cp ReelModels.kt app/src/main/java/com/ahmed/reelscutterstudio/ReelModels.kt
+          cp SoundEffects.kt app/src/main/java/com/ahmed/reelscutterstudio/SoundEffects.kt
+          cp UpdateChecker.kt app/src/main/java/com/ahmed/reelscutterstudio/UpdateChecker.kt
+          cp MainActivity.kt app/src/main/java/com/ahmed/reelscutterstudio/MainActivity.kt
+          cp strings.xml app/src/main/res/values/strings.xml
+          cp themes.xml app/src/main/res/values/themes.xml
+          cp ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+
+          if [ ! -f gradlew ]; then
+            gradle wrapper --gradle-version 8.7 --distribution-type bin
+          fi
+          chmod +x gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reels-Cutter-Studio-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
