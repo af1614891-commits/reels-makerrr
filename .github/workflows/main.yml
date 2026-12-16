@@ -33,6 +33,7 @@ jobs:
           cp AndroidManifest.xml app/src/main/AndroidManifest.xml
           cp ReelModels.kt app/src/main/java/com/ahmed/reelscutterstudio/ReelModels.kt
           cp SoundEffects.kt app/src/main/java/com/ahmed/reelscutterstudio/SoundEffects.kt
+          cp VideoRenderEngine.kt app/src/main/java/com/ahmed/reelscutterstudio/VideoRenderEngine.kt
           cp UpdateChecker.kt app/src/main/java/com/ahmed/reelscutterstudio/UpdateChecker.kt
           cp MainActivity.kt app/src/main/java/com/ahmed/reelscutterstudio/MainActivity.kt
           cp strings.xml app/src/main/res/values/strings.xml
