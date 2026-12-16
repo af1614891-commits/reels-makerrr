@@ -19,12 +19,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK & Gradle Wrapper
-        uses: android-actions/setup-android@v3
-
       - name: Assemble flat files into standard Android project tree
         run: |
           set -e
+          export ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+
           mkdir -p app/src/main/java/com/ahmed/reelscutterstudio
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/mipmap-anydpi-v26
@@ -52,4 +52,3 @@ jobs:
         with:
           name: Reels-Cutter-Studio-APK
           path: app/build/outputs/apk/debug/app-debug.apk
-
