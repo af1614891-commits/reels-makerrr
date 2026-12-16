@@ -12,31 +12,28 @@ import kotlin.math.sin
 object SoundEffects {
 
     /**
-     * Synthesizes a clean swoosh sound effect when the speaker frame collapses
-     * toward the right edge, requiring zero external audio asset files.
+     * Synthesizes a clean right-edge shrink swoosh SFX without requiring external audio files.
      */
     suspend fun playRightShrinkSfx() = withContext(Dispatchers.Default) {
         val sampleRate = 22050
-        val durationSec = 0.16
-        val numSamples = (sampleRate * durationSec).toInt()
-        val samples = ShortArray(numSamples)
+        val durationSec = 0.15
+        val count = (sampleRate * durationSec).toInt()
+        val pcm = ShortArray(count)
 
-        for (i in 0 until numSamples) {
-            val progress = i.toDouble() / numSamples.toDouble()
-            val envelope = sin(PI * progress).let { it * it }
-            val freq = 540.0 - (330.0 * progress)
-            val wave = sin(2.0 * PI * freq * (i.toDouble() / sampleRate.toDouble()))
-            samples[i] = (wave * envelope * Short.MAX_VALUE * 0.35).toInt().toShort()
+        for (i in 0 until count) {
+            val t = i.toDouble() / count.toDouble()
+            val env = sin(PI * t).let { it * it }
+            val freq = 520.0 - (300.0 * t)
+            val sample = sin(2.0 * PI * freq * (i.toDouble() / sampleRate.toDouble()))
+            pcm[i] = (sample * env * Short.MAX_VALUE * 0.35).toInt().toShort()
         }
 
         try {
-            val minBufferSize = AudioTrack.getMinBufferSize(
+            val minBuf = AudioTrack.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-            val bufferSize = maxOf(minBufferSize, samples.size * 2)
-
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -51,17 +48,17 @@ object SoundEffects {
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
-                .setBufferSizeInBytes(bufferSize)
+                .setBufferSizeInBytes(maxOf(minBuf, pcm.size * 2))
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
 
-            track.write(samples, 0, samples.size)
+            track.write(pcm, 0, pcm.size)
             track.play()
-            delay(190L)
+            delay(180L)
             track.stop()
             track.release()
         } catch (_: Throwable) {
-            // Safely ignore audio hardware errors on restricted/headless environments
+            // Safe fallback if audio device is unavailable
         }
     }
 }
