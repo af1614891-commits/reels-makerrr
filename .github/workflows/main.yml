@@ -2,9 +2,7 @@ name: Build Reels Cutter Studio APK
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [ "main", "master" ]
   workflow_dispatch:
 
 jobs:
@@ -24,6 +22,7 @@ jobs:
       - name: Assemble flat files into standard Android project tree
         run: |
           set -e
+          rm -f build-apk.yml
           export ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}
           export ANDROID_SDK_ROOT=$ANDROID_HOME
 
@@ -43,23 +42,7 @@ jobs:
           cp ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
 
           if [ ! -f gradlew ]; then
-            if command -v gradle >/dev/null 2>&1; then
-              gradle wrapper --gradle-version 8.7 --distribution-type bin
-            else
-              mkdir -p gradle/wrapper
-              curl -fsSL https://raw.githubusercontent.com/gradle/gradle/v8.7.0/gradle/wrapper/gradle-wrapper.jar -o gradle/wrapper/gradle-wrapper.jar
-              cat << 'EOF' > gradle/wrapper/gradle-wrapper.properties
-distributionBase=GRADLE_USER_HOME
-distributionPath=wrapper/dists
-distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
-zipStoreBase=GRADLE_USER_HOME
-zipStorePath=wrapper/dists
-EOF
-              cat << 'EOF' > gradlew
-#!/usr/bin/env sh
-exec java -jar "$(dirname "$0")/gradle/wrapper/gradle-wrapper.jar" "$@"
-EOF
-            fi
+            gradle wrapper --gradle-version 8.7 --distribution-type bin
           fi
           chmod +x gradlew
 
