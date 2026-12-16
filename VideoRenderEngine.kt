@@ -48,11 +48,6 @@ object VideoRenderEngine {
         }
     }
 
-    /**
-     * Renders a real 9:16 MP4 reel file combining extracted video frames (with static speaker box,
-     * right-edge shrink indicator, non-emoji speech motion graphic, and 2-4 word captions/verse highlight)
-     * plus muxed audio from the selected segment.
-     */
     suspend fun renderCandidateToMp4(
         context: Context,
         sourceUri: Uri,
@@ -141,7 +136,6 @@ object VideoRenderEngine {
                 onProgress(((frameIdx + 1).toFloat() / totalFrames.toFloat()) * 0.85f)
             }
 
-            // Signal end of stream if not already sent
             val eosInIndex = codec.dequeueInputBuffer(10_000L)
             if (eosInIndex >= 0) {
                 codec.queueInputBuffer(eosInIndex, 0, 0, durationUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -182,7 +176,6 @@ object VideoRenderEngine {
             codec.release()
             codec = null
 
-            // Attempt to mux audio track from original video segment into final output file
             muxAudioIfPresent(context, sourceUri, rawVideoFile, outFile, candidate.startMs * 1000L, candidate.endMs * 1000L)
             if (outFile.exists() && outFile.length() > 0L) {
                 if (rawVideoFile.exists()) rawVideoFile.delete()
@@ -195,7 +188,7 @@ object VideoRenderEngine {
                 clipId = candidate.id,
                 label = "${candidate.id} • ${ReelExtractorEngine.formatTime(candidate.startMs)} - ${ReelExtractorEngine.formatTime(candidate.endMs)}",
                 outputPath = outFile.absolutePath,
-                durationSec = max(1L, candidate.durationMs / 1000L)
+                durationSec = maxOf(1L, candidate.durationMs / 1000L)
             )
         } finally {
             try {
@@ -322,7 +315,6 @@ object VideoRenderEngine {
 
             muxer.stop()
         } catch (_: Throwable) {
-            // If audio track cannot be muxed directly, caller keeps videoOnlyFile
         } finally {
             try {
                 videoExtractor.release()
@@ -356,7 +348,6 @@ object VideoRenderEngine {
         }
         canvas.drawRect(0f, 0f, OUT_WIDTH.toFloat(), OUT_HEIGHT.toFloat(), bgPaint)
 
-        // Non-emoji geometric motion accent aligned with speech cadence
         val phase = ((relMs % 2000L) / 2000.0) * 2.0 * PI
         val graphicPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (chunk?.isQuranVerse == true) Color.parseColor("#FBBF24") else Color.parseColor("#38BDF8")
@@ -375,7 +366,6 @@ object VideoRenderEngine {
             graphicPaint
         )
 
-        // Large static speaker box (no zoom oscillation; shrinks right when triggered)
         val boxWidth = if (shrinkRight) OUT_WIDTH * 0.56f else OUT_WIDTH * 0.88f
         val boxHeight = OUT_HEIGHT * 0.34f
         val left = if (shrinkRight) (OUT_WIDTH - boxWidth - 32f) else ((OUT_WIDTH - boxWidth) / 2f)
@@ -408,7 +398,6 @@ object VideoRenderEngine {
         }
         canvas.drawRoundRect(speakerRect, 24f, 24f, borderPaint)
 
-        // 2-4 word caption box with Quran verse highlight styling
         val captionRect = RectF(44f, OUT_HEIGHT * 0.66f, OUT_WIDTH - 44f, OUT_HEIGHT * 0.82f)
         val capBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (chunk?.isQuranVerse == true) Color.parseColor("#2B1C05") else Color.parseColor("#111827")

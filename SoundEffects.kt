@@ -11,9 +11,6 @@ import kotlin.math.sin
 
 object SoundEffects {
 
-    /**
-     * Synthesizes a clean right-edge shrink swoosh SFX without requiring external audio files.
-     */
     suspend fun playRightShrinkSfx() = withContext(Dispatchers.Default) {
         val sampleRate = 22050
         val durationSec = 0.15
@@ -58,7 +55,6 @@ object SoundEffects {
             track.stop()
             track.release()
         } catch (_: Throwable) {
-            // Safe fallback if audio device is unavailable
         }
     }
 }

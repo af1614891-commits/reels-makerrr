@@ -143,7 +143,6 @@ fun SimpleReelsStudioScreen() {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Upload video & extract candidate reels
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF111827)),
@@ -292,7 +291,6 @@ fun SimpleReelsStudioScreen() {
                 }
             }
 
-            // 2. Select extracted candidates and press Render
             if (candidates.isNotEmpty()) {
                 item {
                     Card(
@@ -421,7 +419,6 @@ fun SimpleReelsStudioScreen() {
                 }
             }
 
-            // 3. Status & rendered output files
             if (renderStatus.isNotBlank() || renderedClips.isNotEmpty()) {
                 item {
                     Card(

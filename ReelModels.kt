@@ -6,8 +6,6 @@ import kotlin.math.min
 
 enum class SpeechVisualTheme {
     REFLECTION,
-    ACTION,
-    WARNING,
     VERSE
 }
 
@@ -63,10 +61,6 @@ object ReelExtractorEngine {
         }
     }
 
-    /**
-     * Dynamically splits the uploaded video's actual duration into candidate reel segments
-     * without any hardcoded static clips or fixed religious/police titles.
-     */
     fun extractCandidatesFromDuration(
         sourceDurationMs: Long,
         optionalTranscript: String = ""
@@ -93,7 +87,7 @@ object ReelExtractorEngine {
             val sourceText = if (i == 0 && optionalTranscript.isNotBlank()) {
                 optionalTranscript.trim()
             } else {
-                "مقطع مختار رقم ${i + 1} من التسجيل يبدأ عند ${formatTime(segStart)} ويستمر حتى ${formatTime(segEnd)}"
+                "مقطع رقم ${i + 1} يبدأ عند ${formatTime(segStart)} وينتهي عند ${formatTime(segEnd)}"
             }
 
             val chunks = buildTwoToFourWordChunks(
