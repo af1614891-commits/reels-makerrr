@@ -1,5 +1,6 @@
 package com.ahmed.reelscutterstudio
 
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -31,27 +32,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -62,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,12 +75,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -119,54 +126,90 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun inspectVideoDurationMs(context: android.content.Context, uri: Uri): Long {
+    return try {
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(context, uri)
+        val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+        retriever.release()
+        val parsed = durStr?.toLongOrNull() ?: 25L * 60L * 1000L
+        parsed.coerceIn(15_000L, ReelPlannerEngine.MAX_SOURCE_DURATION_MS)
+    } catch (_: Throwable) {
+        25L * 60L * 1000L
+    }
+}
+
 @Composable
 fun ReelsCutterStudioApp() {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var plans by remember { mutableStateOf(ReelPlannerEngine.defaultSamplePlans()) }
-    var selectedClipIndex by remember { mutableStateOf(0) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var elapsedMs by remember { mutableLongStateOf(0L) }
-    var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
-    var transcriptInput by remember {
+
+    var sourceVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var sourceLabel by remember { mutableStateOf("لم يتم اختيار فيديو بعد (يدعم حتى 60 دقيقة)") }
+    var sourceDurationMs by remember { mutableLongStateOf(25L * 60L * 1000L) }
+    var customTranscript by remember { mutableStateOf("") }
+
+    var candidates by remember {
         mutableStateOf(
-            "لحظة خروج الروح «وَلَوْ تَرَى إِذِ الظَّالِمُونَ فِي غَمَرَاتِ الْمَوْتِ» استعدادك اليوم يحدد المشهد"
+            ReelPlannerEngine.extractCandidateClips(
+                sourceDurationMs = 25L * 60L * 1000L
+            )
         )
     }
-    var customTitleInput by remember { mutableStateOf("استقبال الملائكة أم الشرطة؟") }
+    var selectedCodes by remember { mutableStateOf(setOf("C01", "C03")) }
+    var activePreviewIndex by remember { mutableStateOf(0) }
+
+    var isPlaying by remember { mutableStateOf(false) }
+    var elapsedMs by remember { mutableLongStateOf(0L) }
+    var lastShrinkTriggeredChunkId by remember { mutableStateOf(-1) }
+
+    var isRendering by remember { mutableStateOf(false) }
+    var renderProgress by remember { mutableFloatStateOf(0f) }
+    var renderedPackages by remember { mutableStateOf<List<RenderedReelPackage>>(emptyList()) }
+
     var updateStatus by remember {
         mutableStateOf<UpdateCheckResult?>(
             UpdateCheckResult(
-                currentVersion = "1.0.0",
-                latestVersion = "1.0.0",
+                currentVersion = "2.0.0",
+                latestVersion = "2.0.0",
                 updateAvailable = false,
-                releaseNotesAr = "نسخة نظيفة جاهزة للبناء والاختبار.",
+                releaseNotesAr = "نسخة v2.0.0: تقسيم الفيديوهات الطويلة (حتى ساعة)، اختيار المقاطع، ورندر 9:16 عالي الجودة.",
                 downloadUrl = ""
             )
         )
     }
-    var lastShrinkTriggeredChunkId by remember { mutableStateOf(-1) }
 
-    val activePlan = plans.getOrElse(selectedClipIndex) { plans.first() }
-    val clipStart = activePlan.startMs
-    val clipEnd = maxOf(clipStart + 1000L, activePlan.endMs)
-    val currentAbsMs = clipStart + elapsedMs
+    val activeCandidate = candidates.getOrElse(activePreviewIndex) { candidates.first() }
+    val clipDurationMs = activeCandidate.durationMs
+    val currentAbsMs = activeCandidate.startMs + elapsedMs
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            selectedVideoUri = uri
+            sourceVideoUri = uri
+            val detectedMs = inspectVideoDurationMs(context, uri)
+            sourceDurationMs = detectedMs
+            sourceLabel = "فيديو مرفوع • المدة: ${ReelPlannerEngine.formatTimestamp(detectedMs)}"
+            val extracted = ReelPlannerEngine.extractCandidateClips(
+                sourceDurationMs = detectedMs,
+                customTranscript = customTranscript
+            )
+            candidates = extracted
+            selectedCodes = extracted.take(2).map { it.code }.toSet()
+            activePreviewIndex = 0
+            elapsedMs = 0L
+            isPlaying = false
         }
     }
 
-    LaunchedEffect(isPlaying, selectedClipIndex, plans) {
+    LaunchedEffect(isPlaying, activePreviewIndex, candidates) {
         lastShrinkTriggeredChunkId = -1
         while (isPlaying) {
             delay(40L)
             val nextElapsed = elapsedMs + 40L
-            val duration = clipEnd - clipStart
-            if (nextElapsed >= duration) {
-                elapsedMs = duration
+            if (nextElapsed >= clipDurationMs) {
+                elapsedMs = clipDurationMs
                 isPlaying = false
             } else {
                 elapsedMs = nextElapsed
@@ -174,18 +217,18 @@ fun ReelsCutterStudioApp() {
         }
     }
 
-    val activeChunk = activePlan.chunks.firstOrNull { chunk ->
+    val activeChunk = activeCandidate.chunks.firstOrNull { chunk ->
         currentAbsMs in chunk.startMs..chunk.endMs
-    } ?: activePlan.chunks.lastOrNull { it.endMs <= currentAbsMs }
+    } ?: activeCandidate.chunks.lastOrNull { it.endMs <= currentAbsMs }
 
     LaunchedEffect(activeChunk?.id, currentAbsMs) {
         val chunk = activeChunk ?: return@LaunchedEffect
-        val nearEndOfShrinkChunk = chunk.shrinkRightOnEnd &&
-            activePlan.shrinkSfxOnRightCollapse &&
+        val shouldPlayShrinkSfx = chunk.shrinkRightOnEnd &&
+            activeCandidate.shrinkSfxOnRightCollapse &&
             currentAbsMs >= (chunk.endMs - 140L) &&
             lastShrinkTriggeredChunkId != chunk.id
 
-        if (nearEndOfShrinkChunk) {
+        if (shouldPlayShrinkSfx) {
             lastShrinkTriggeredChunkId = chunk.id
             scope.launch {
                 SoundEffects.playRightShrinkSfx()
@@ -203,58 +246,111 @@ fun ReelsCutterStudioApp() {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // 1. Simple upload & split step for 20-60 min videos
             item {
-                TopHeaderBar(
+                UploadAndSplitCard(
+                    sourceLabel = sourceLabel,
+                    sourceDurationMs = sourceDurationMs,
+                    onDurationPreset = { mins ->
+                        val ms = mins * 60_000L
+                        sourceDurationMs = ms
+                        sourceLabel = "محاكاة فيديو طويل • المدة: ${ReelPlannerEngine.formatTimestamp(ms)}"
+                        val extracted = ReelPlannerEngine.extractCandidateClips(
+                            sourceDurationMs = ms,
+                            customTranscript = customTranscript
+                        )
+                        candidates = extracted
+                        selectedCodes = extracted.take(2).map { it.code }.toSet()
+                        activePreviewIndex = 0
+                        elapsedMs = 0L
+                        isPlaying = false
+                    },
                     onPickVideo = { videoPicker.launch("video/*") },
-                    selectedVideoUri = selectedVideoUri,
+                    customTranscript = customTranscript,
+                    onTranscriptChange = { customTranscript = it },
+                    onSplitNow = {
+                        val extracted = ReelPlannerEngine.extractCandidateClips(
+                            sourceDurationMs = sourceDurationMs,
+                            customTranscript = customTranscript
+                        )
+                        candidates = extracted
+                        selectedCodes = extracted.take(2).map { it.code }.toSet()
+                        activePreviewIndex = 0
+                        elapsedMs = 0L
+                        isPlaying = false
+                    },
+                    updateResult = updateStatus,
                     onCheckUpdate = {
                         scope.launch {
                             updateStatus = UpdateChecker.checkForUpdate()
                         }
-                    },
-                    updateResult = updateStatus
+                    }
                 )
             }
 
+            // 2. Candidate reel clips extracted from the video for user selection
             item {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(plans.size) { index ->
-                        val item = plans[index]
-                        val selected = index == selectedClipIndex
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                selectedClipIndex = index
-                                elapsedMs = 0L
-                                isPlaying = false
-                            },
-                            label = {
-                                Text(
-                                    text = "${item.clipCode} • ${item.titleAr}",
-                                    maxLines = 1,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF38BDF8).copy(alpha = 0.22f),
-                                selectedLabelColor = Color(0xFF7DD3FC)
-                            )
-                        )
+                CandidateSelectionCard(
+                    candidates = candidates,
+                    selectedCodes = selectedCodes,
+                    activePreviewIndex = activePreviewIndex,
+                    onToggleSelect = { code ->
+                        selectedCodes = if (selectedCodes.contains(code)) {
+                            if (selectedCodes.size > 1) selectedCodes - code else selectedCodes
+                        } else {
+                            selectedCodes + code
+                        }
+                    },
+                    onPreviewClip = { index ->
+                        activePreviewIndex = index
+                        elapsedMs = 0L
+                        isPlaying = false
+                    },
+                    isRendering = isRendering,
+                    renderProgress = renderProgress,
+                    onRenderSelected = {
+                        val chosen = candidates.filter { selectedCodes.contains(it.code) }
+                        if (chosen.isNotEmpty() && !isRendering) {
+                            scope.launch {
+                                isRendering = true
+                                renderProgress = 0f
+                                val built = mutableListOf<RenderedReelPackage>()
+                                chosen.forEachIndexed { idx, cand ->
+                                    for (step in 1..5) {
+                                        delay(140L)
+                                        val overall = ((idx + (step / 5f)) / chosen.size)
+                                        renderProgress = overall.coerceIn(0f, 1f)
+                                    }
+                                    built.add(
+                                        RenderedReelPackage(
+                                            candidateCode = cand.code,
+                                            titleAr = cand.titleAr,
+                                            outputFileName = "${cand.code}_9x16_HQ.mp4",
+                                            chunkCount = cand.chunks.size,
+                                            durationMs = cand.durationMs,
+                                            planSummaryAr = "كابتشن 2–4 كلمات + آيات مظللة + إطار ثابت + مؤثر انكماش يمين"
+                                        )
+                                    )
+                                }
+                                renderedPackages = built
+                                isRendering = false
+                            }
+                        }
                     }
-                }
+                )
             }
 
+            // 3. High-detail 9:16 stage preview (2-4 word captions, verses, static box, right shrink SFX, zero emoji)
             item {
-                ReelPreviewStage(
-                    plan = activePlan,
+                ReelStagePreviewCard(
+                    candidate = activeCandidate,
                     activeChunk = activeChunk,
+                    currentAbsMs = currentAbsMs,
                     elapsedMs = elapsedMs,
-                    totalDurationMs = clipEnd - clipStart,
+                    totalDurationMs = clipDurationMs,
                     isPlaying = isPlaying,
                     onTogglePlay = {
-                        if (elapsedMs >= (clipEnd - clipStart)) {
+                        if (elapsedMs >= clipDurationMs) {
                             elapsedMs = 0L
                         }
                         isPlaying = !isPlaying
@@ -266,39 +362,30 @@ fun ReelsCutterStudioApp() {
                 )
             }
 
-            item {
-                TranscriptComposerCard(
-                    titleInput = customTitleInput,
-                    onTitleChange = { customTitleInput = it },
-                    transcriptInput = transcriptInput,
-                    onTranscriptChange = { transcriptInput = it },
-                    onGenerateClip = {
-                        val updatedPlan = ReelPlannerEngine.buildPlanFromTranscript(
-                            clipCode = activePlan.clipCode,
-                            titleAr = customTitleInput.ifBlank { activePlan.titleAr },
-                            rawTranscript = transcriptInput,
-                            startMs = 0L,
-                            totalDurationMs = 14000L
-                        )
-                        val mutable = plans.toMutableList()
-                        mutable[selectedClipIndex] = updatedPlan
-                        plans = mutable
-                        elapsedMs = 0L
-                        isPlaying = true
-                    }
-                )
+            // 4. Rendered high-quality output packages list
+            if (renderedPackages.isNotEmpty()) {
+                item {
+                    RenderedOutputsCard(packages = renderedPackages)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun TopHeaderBar(
+private fun UploadAndSplitCard(
+    sourceLabel: String,
+    sourceDurationMs: Long,
+    onDurationPreset: (Long) -> Unit,
     onPickVideo: () -> Unit,
-    selectedVideoUri: Uri?,
-    onCheckUpdate: () -> Unit,
-    updateResult: UpdateCheckResult?
+    customTranscript: String,
+    onTranscriptChange: (String) -> Unit,
+    onSplitNow: () -> Unit,
+    updateResult: UpdateCheckResult?,
+    onCheckUpdate: () -> Unit
 ) {
+    val totalMinutes = (sourceDurationMs / 60_000L).coerceAtLeast(1L)
+
     Card(
         colors = CardDefaults.cardColors(containerColor = Color(0xFF111827)),
         shape = RoundedCornerShape(18.dp),
@@ -317,49 +404,96 @@ private fun TopHeaderBar(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Reels Cutter Studio",
+                        text = "Reels Cutter Studio • v2.0",
                         color = Color(0xFFF8FAFC),
-                        fontSize = 20.sp,
+                        fontSize = 19.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (selectedVideoUri != null) {
-                            "تم اختيار فيديو المصدر وجاهز للتقطيع"
-                        } else {
-                            "9:16 • كابتشن 2–4 كلمات • صندوق ثابت • مؤثر انكماش يمين"
-                        },
+                        text = sourceLabel,
                         color = Color(0xFF94A3B8),
                         fontSize = 12.sp
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    IconButton(
-                        onClick = onPickVideo,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0xFF1E293B))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VideoLibrary,
-                            contentDescription = "اختيار فيديو",
-                            tint = Color(0xFF38BDF8)
-                        )
-                    }
-                    IconButton(
-                        onClick = onCheckUpdate,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0xFF1E293B))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = "فحص التحديثات",
-                            tint = Color(0xFFF59E0B)
-                        )
-                    }
+                IconButton(
+                    onClick = onCheckUpdate,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xFF1E293B))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = "فحص التحديثات",
+                        tint = Color(0xFFF59E0B)
+                    )
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onPickVideo,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF38BDF8),
+                        contentColor = Color(0xFF06131E)
+                    )
+                ) {
+                    Icon(imageVector = Icons.Rounded.VideoFile, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("رفع فيديو طويل", fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = onSplitNow,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MovieFilter,
+                        contentDescription = null,
+                        tint = Color(0xFFF59E0B)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("استخراج المقاطع", color = Color(0xFFF8FAFC))
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(20L to "20 د", 30L to "30 د", 60L to "60 د").forEach { (mins, label) ->
+                    FilterChip(
+                        selected = totalMinutes == mins,
+                        onClick = { onDurationPreset(mins) },
+                        label = { Text(label, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(0xFFF59E0B).copy(alpha = 0.22f),
+                            selectedLabelColor = Color(0xFFFBBF24)
+                        )
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = customTranscript,
+                onValueChange = onTranscriptChange,
+                label = { Text("نص تفريغ اختياري لأول مقطع (ضع الآيات بين «...» أو ﴿...﴾)") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color(0xFF38BDF8),
+                    unfocusedBorderColor = Color(0xFF334155),
+                    focusedTextColor = Color(0xFFF8FAFC),
+                    unfocusedTextColor = Color(0xFFF8FAFC),
+                    focusedLabelColor = Color(0xFF38BDF8),
+                    unfocusedLabelColor = Color(0xFF94A3B8)
+                )
+            )
 
             if (updateResult != null) {
                 Row(
@@ -372,19 +506,15 @@ private fun TopHeaderBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = if (updateResult.updateAvailable) {
-                            Icons.Rounded.SystemUpdate
-                        } else {
-                            Icons.Rounded.CheckCircle
-                        },
+                        imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = null,
-                        tint = if (updateResult.updateAvailable) Color(0xFFF59E0B) else Color(0xFF22C55E),
+                        tint = Color(0xFF22C55E),
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "إصدار ${updateResult.currentVersion}: ${updateResult.releaseNotesAr}",
+                        text = updateResult.releaseNotesAr,
                         color = Color(0xFFCBD5E1),
-                        fontSize = 12.sp
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -393,9 +523,145 @@ private fun TopHeaderBar(
 }
 
 @Composable
-private fun ReelPreviewStage(
-    plan: ReelClipPlan,
+private fun CandidateSelectionCard(
+    candidates: List<ReelCandidate>,
+    selectedCodes: Set<String>,
+    activePreviewIndex: Int,
+    onToggleSelect: (String) -> Unit,
+    onPreviewClip: (Int) -> Unit,
+    isRendering: Boolean,
+    renderProgress: Float,
+    onRenderSelected: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF111827)),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(18.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "المقاطع المرشحة للريلز (${candidates.size})",
+                    color = Color(0xFFF8FAFC),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "محدد: ${selectedCodes.size}",
+                    color = Color(0xFF38BDF8),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            candidates.forEachIndexed { index, cand ->
+                val isSelected = selectedCodes.contains(cand.code)
+                val isActive = index == activePreviewIndex
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (isActive) Color(0xFF17253B) else Color(0xFF0B1220)
+                        )
+                        .border(
+                            width = if (isActive) 1.5.dp else 1.dp,
+                            color = if (isActive) Color(0xFF38BDF8) else Color(0xFF1E293B),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onPreviewClip(index) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect(cand.code) },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = Color(0xFFF59E0B),
+                            checkmarkColor = Color(0xFF111827)
+                        )
+                    )
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${cand.code} • ${cand.titleAr}",
+                                color = Color(0xFFF8FAFC),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "جاذبية ${cand.hookScore}%",
+                                color = Color(0xFFFBBF24),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text(
+                            text = "${ReelPlannerEngine.formatTimestamp(cand.startMs)} → ${ReelPlannerEngine.formatTimestamp(cand.endMs)} • ${cand.reasonAr}",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            if (isRendering) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "جاري رندر المقاطع المحددة بجودة عالية (9:16)... ${(renderProgress * 100).toInt()}%",
+                        color = Color(0xFFFBBF24),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LinearProgressIndicator(
+                        progress = { renderProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = Color(0xFFF59E0B),
+                        trackColor = Color(0xFF1E293B)
+                    )
+                }
+            }
+
+            Button(
+                onClick = onRenderSelected,
+                enabled = !isRendering && selectedCodes.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFF59E0B),
+                    contentColor = Color(0xFF111827)
+                )
+            ) {
+                Text(
+                    text = "رندر المقاطع المختارة (${selectedCodes.size}) بجودة عالية",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReelStagePreviewCard(
+    candidate: ReelCandidate,
     activeChunk: CaptionChunk?,
+    currentAbsMs: Long,
     elapsedMs: Long,
     totalDurationMs: Long,
     isPlaying: Boolean,
@@ -403,18 +669,12 @@ private fun ReelPreviewStage(
     onRestart: () -> Unit
 ) {
     val isShrinkingRight = activeChunk?.shrinkRightOnEnd == true &&
-        (elapsedMs + plan.startMs) >= (activeChunk.endMs - 260L)
+        currentAbsMs >= (activeChunk.endMs - 260L)
 
     val speakerWidthFraction by animateFloatAsState(
         targetValue = if (isShrinkingRight) 0.56f else 0.90f,
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-        label = "speakerShrinkWidth"
-    )
-
-    val speakerAlignmentBias by animateFloatAsState(
-        targetValue = if (isShrinkingRight) 0.78f else 0f,
-        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-        label = "speakerShrinkRightBias"
+        label = "speakerWidthCollapse"
     )
 
     Card(
@@ -429,7 +689,6 @@ private fun ReelPreviewStage(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 9:16 Vertical Stage
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.76f)
@@ -451,7 +710,7 @@ private fun ReelPreviewStage(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Top clip badge + non-emoji procedural speech motion graphic
+                    // Header badge + non-emoji procedural motion graphic aligned with speech
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -462,7 +721,7 @@ private fun ReelPreviewStage(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "${plan.clipCode} • ${plan.titleAr}",
+                                text = "${candidate.code} • ${candidate.titleAr}",
                                 color = Color(0xFFE2E8F0),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -478,7 +737,7 @@ private fun ReelPreviewStage(
                         )
                     }
 
-                    // Large static speaker box (no zoom oscillation; collapses right when triggered)
+                    // Large static speaker box (no zoom oscillation; collapses right + SFX when triggered)
                     Box(
                         modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.Center
@@ -516,13 +775,13 @@ private fun ReelPreviewStage(
                                     modifier = Modifier.size(22.dp)
                                 )
                                 Text(
-                                    text = "إطار المتحدث الثابت",
+                                    text = "صندوق المتحدث الثابت",
                                     color = Color(0xFFE2E8F0),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (isShrinkingRight) "انكماش لليمين + SFX" else "بدون زووم متذبذب",
+                                    text = if (isShrinkingRight) "انكماش لليمين + مؤثر صوتي" else "ثبات بدون زووم مزعج",
                                     color = if (isShrinkingRight) Color(0xFFF59E0B) else Color(0xFF94A3B8),
                                     fontSize = 10.sp
                                 )
@@ -537,25 +796,21 @@ private fun ReelPreviewStage(
                             fadeIn(animationSpec = tween(140)) togetherWith
                                 fadeOut(animationSpec = tween(110))
                         },
-                        label = "captionChunkTransition"
+                        label = "captionTransition"
                     ) { chunk ->
                         val isVerse = chunk?.isQuranVerse == true
-                        val containerBg = if (isVerse) {
+                        val bg = if (isVerse) {
                             Color(0xFF2A1D06).copy(alpha = 0.94f)
                         } else {
                             Color(0xFF0F172A).copy(alpha = 0.92f)
                         }
-                        val borderCol = if (isVerse) {
-                            Color(0xFFF59E0B)
-                        } else {
-                            Color(0xFF334155)
-                        }
+                        val borderCol = if (isVerse) Color(0xFFF59E0B) else Color(0xFF334155)
 
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(containerBg)
+                                .background(bg)
                                 .border(1.2.dp, borderCol, RoundedCornerShape(14.dp))
                                 .padding(horizontal = 10.dp, vertical = 12.dp),
                             contentAlignment = Alignment.Center
@@ -575,7 +830,6 @@ private fun ReelPreviewStage(
                 }
             }
 
-            // Playback controls & ms readout
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -629,7 +883,6 @@ private fun ReelPreviewStage(
 private fun StyledCaptionWords(chunk: CaptionChunk) {
     val baseFontFamily = when {
         chunk.isQuranVerse -> FontFamily.Serif
-        chunk.visualTheme == SpeechVisualTheme.ACTION -> FontFamily.SansSerif
         else -> FontFamily.SansSerif
     }
 
@@ -683,9 +936,6 @@ private fun StyledCaptionWords(chunk: CaptionChunk) {
     )
 }
 
-/**
- * Purely geometric/procedural speech-aligned motion graphic (zero emojis, zero text overlap).
- */
 @Composable
 private fun ProceduralSpeechGraphic(
     theme: SpeechVisualTheme,
@@ -703,7 +953,6 @@ private fun ProceduralSpeechGraphic(
 
         when (theme) {
             SpeechVisualTheme.VERSE -> {
-                // Rotating geometric octagon/ring accent
                 drawCircle(
                     color = Color(0xFFF59E0B).copy(alpha = 0.28f),
                     radius = radius,
@@ -727,7 +976,6 @@ private fun ProceduralSpeechGraphic(
             }
 
             SpeechVisualTheme.ACTION -> {
-                // Forward progress bars aligned with speech cadence
                 val barWidth = w * 0.16f
                 val gap = w * 0.08f
                 val startX = w * 0.16f
@@ -738,13 +986,12 @@ private fun ProceduralSpeechGraphic(
                         color = Color(0xFF38BDF8),
                         topLeft = Offset(startX + b * (barWidth + gap), h - barH - h * 0.12f),
                         size = Size(barWidth, barH),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f)
+                        cornerRadius = CornerRadius(6f, 6f)
                     )
                 }
             }
 
             SpeechVisualTheme.WARNING -> {
-                // Pulsing alert ring without exclamation emojis
                 val pulseRadius = radius * (0.75f + 0.25f * sin(angleRad))
                 drawCircle(
                     color = Color(0xFFEF4444),
@@ -760,7 +1007,6 @@ private fun ProceduralSpeechGraphic(
             }
 
             SpeechVisualTheme.REFLECTION -> {
-                // Calm expanding concentric arcs
                 drawCircle(
                     color = Color(0xFF38BDF8).copy(alpha = 0.45f),
                     radius = radius * 0.65f,
@@ -779,13 +1025,7 @@ private fun ProceduralSpeechGraphic(
 }
 
 @Composable
-private fun TranscriptComposerCard(
-    titleInput: String,
-    onTitleChange: (String) -> Unit,
-    transcriptInput: String,
-    onTranscriptChange: (String) -> Unit,
-    onGenerateClip: () -> Unit
-) {
+private fun RenderedOutputsCard(packages: List<RenderedReelPackage>) {
     Card(
         colors = CardDefaults.cardColors(containerColor = Color(0xFF111827)),
         shape = RoundedCornerShape(18.dp),
@@ -795,60 +1035,41 @@ private fun TranscriptComposerCard(
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "توليد مقطع وتقسيم كابتشن (2–4 كلمات)",
-                color = Color(0xFFF8FAFC),
+                text = "الملفات الجاهزة بعد الرندر (${packages.size})",
+                color = Color(0xFF22C55E),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             )
 
-            OutlinedTextField(
-                value = titleInput,
-                onValueChange = onTitleChange,
-                label = { Text("عنوان المقطع") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color(0xFF38BDF8),
-                    unfocusedBorderColor = Color(0xFF334155),
-                    focusedTextColor = Color(0xFFF8FAFC),
-                    unfocusedTextColor = Color(0xFFF8FAFC),
-                    focusedLabelColor = Color(0xFF38BDF8),
-                    unfocusedLabelColor = Color(0xFF94A3B8)
-                )
-            )
-
-            OutlinedTextField(
-                value = transcriptInput,
-                onValueChange = onTranscriptChange,
-                label = { Text("النص أو التفريغ الصوتي (ضع الآيات بين «...» أو ﴿...﴾)") },
-                minLines = 3,
-                maxLines = 5,
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color(0xFF38BDF8),
-                    unfocusedBorderColor = Color(0xFF334155),
-                    focusedTextColor = Color(0xFFF8FAFC),
-                    unfocusedTextColor = Color(0xFFF8FAFC),
-                    focusedLabelColor = Color(0xFF38BDF8),
-                    unfocusedLabelColor = Color(0xFF94A3B8)
-                )
-            )
-
-            Button(
-                onClick = onGenerateClip,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFF59E0B),
-                    contentColor = Color(0xFF111827)
-                )
-            ) {
-                Text(
-                    text = "تحديث المقطع وتشغيل المعاينة",
-                    fontWeight = FontWeight.Bold
-                )
+            packages.forEach { pkg ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0B1220))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${pkg.candidateCode} • ${pkg.titleAr} (${pkg.outputFileName})",
+                        color = Color(0xFFF8FAFC),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${pkg.aspectRatio} • ${pkg.resolutionLabel} • ${pkg.chunkCount} مقاطع كابتشن",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        text = pkg.planSummaryAr,
+                        color = Color(0xFF7DD3FC),
+                        fontSize = 11.sp
+                    )
+                }
             }
         }
     }

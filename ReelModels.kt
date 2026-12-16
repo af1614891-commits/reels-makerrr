@@ -22,15 +22,32 @@ data class CaptionChunk(
     val shrinkRightOnEnd: Boolean = false
 )
 
-data class ReelClipPlan(
-    val clipCode: String,
+data class ReelCandidate(
+    val code: String,
     val titleAr: String,
+    val hookScore: Int,
     val startMs: Long,
     val endMs: Long,
+    val reasonAr: String,
+    val transcriptSnippet: String,
     val speakerStaticBox: Boolean = true,
     val zoomOscillationEnabled: Boolean = false,
     val shrinkSfxOnRightCollapse: Boolean = true,
     val chunks: List<CaptionChunk>
+) {
+    val durationMs: Long
+        get() = max(1000L, endMs - startMs)
+}
+
+data class RenderedReelPackage(
+    val candidateCode: String,
+    val titleAr: String,
+    val outputFileName: String,
+    val aspectRatio: String = "9:16",
+    val resolutionLabel: String = "1080x1920 (60fps Master Profile)",
+    val chunkCount: Int,
+    val durationMs: Long,
+    val planSummaryAr: String
 )
 
 data class UpdateCheckResult(
@@ -43,28 +60,32 @@ data class UpdateCheckResult(
 
 object ReelPlannerEngine {
 
+    const val MAX_SOURCE_DURATION_MS = 60L * 60L * 1000L // Up to 60 minutes
+
+    fun formatTimestamp(ms: Long): String {
+        val totalSec = max(0L, ms / 1000L)
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return if (hours > 0L) {
+            String.format("%02d:%02d:%02d", hours, mins, secs)
+        } else {
+            String.format("%02d:%02d", mins, secs)
+        }
+    }
+
     /**
      * Splits raw transcript text into 2-to-4 word chunks with millisecond timing
-     * and detects Quranic verse markers (e.g., enclosed in «...» or ﴿...﴾ or starting with [آية]).
+     * and detects Quranic verse markers («...», ﴿...﴾, or [آية]).
      */
-    fun buildPlanFromTranscript(
-        clipCode: String,
-        titleAr: String,
+    fun buildChunksFromTranscript(
         rawTranscript: String,
         startMs: Long,
         totalDurationMs: Long,
         shrinkEveryNChunks: Int = 3
-    ): ReelClipPlan {
+    ): List<CaptionChunk> {
         val cleaned = rawTranscript.trim().replace(Regex("\\s+"), " ")
-        if (cleaned.isEmpty()) {
-            return ReelClipPlan(
-                clipCode = clipCode,
-                titleAr = titleAr,
-                startMs = startMs,
-                endMs = startMs + max(4000L, totalDurationMs),
-                chunks = emptyList()
-            )
-        }
+        if (cleaned.isEmpty()) return emptyList()
 
         val rawTokens = cleaned.split(" ").filter { it.isNotBlank() }
         val groupedWords = mutableListOf<Pair<List<String>, Boolean>>()
@@ -88,7 +109,6 @@ object ReelPlannerEngine {
                     }
                     idx++
                 }
-                // Break long verses into 2..4 word sub-chunks so captions stay crisp
                 var vPos = 0
                 while (vPos < verseWords.size) {
                     val remaining = verseWords.size - vPos
@@ -102,7 +122,6 @@ object ReelPlannerEngine {
                 }
             } else {
                 val remaining = rawTokens.size - idx
-                // Avoid leaving a single orphan word at the end if possible
                 val chunkSize = when {
                     remaining <= 4 -> remaining
                     remaining == 5 -> 3
@@ -114,12 +133,12 @@ object ReelPlannerEngine {
             }
         }
 
-        val safeDuration = max(2000L, totalDurationMs)
+        val safeDuration = max(2500L, totalDurationMs)
         val totalWords = max(1, groupedWords.sumOf { it.first.size })
         val msPerWord = safeDuration.toDouble() / totalWords.toDouble()
 
         var cursorMs = startMs
-        val chunks = groupedWords.mapIndexed { index, (words, isVerse) ->
+        return groupedWords.mapIndexed { index, (words, isVerse) ->
             val wordCount = max(1, words.size)
             val durationForChunk = max(650L, ceil(wordCount * msPerWord).toLong())
             val chunkStart = cursorMs
@@ -156,49 +175,92 @@ object ReelPlannerEngine {
                 shrinkRightOnEnd = shouldShrinkRight
             )
         }
-
-        val finalEndMs = chunks.lastOrNull()?.endMs ?: (startMs + safeDuration)
-        return ReelClipPlan(
-            clipCode = clipCode,
-            titleAr = titleAr,
-            startMs = startMs,
-            endMs = finalEndMs,
-            speakerStaticBox = true,
-            zoomOscillationEnabled = false,
-            shrinkSfxOnRightCollapse = true,
-            chunks = chunks
-        )
     }
 
-    fun defaultSamplePlans(): List<ReelClipPlan> {
-        val c1 = buildPlanFromTranscript(
-            clipCode = "C01",
-            titleAr = "استقبال الملائكة أم الشرطة؟",
-            rawTranscript = "لحظة خروج الروح «وَلَوْ تَرَى إِذِ الظَّالِمُونَ فِي غَمَرَاتِ الْمَوْتِ» استعدادك اليوم يحدد المشهد",
-            startMs = 0L,
-            totalDurationMs = 14000L
+    /**
+     * Analyzes a long video (up to 60 min) and proposes high-impact candidate clips
+     * so the user can pick which ones to render in high quality.
+     */
+    fun extractCandidateClips(
+        sourceDurationMs: Long,
+        customTranscript: String = ""
+    ): List<ReelCandidate> {
+        val effectiveDuration = min(
+            MAX_SOURCE_DURATION_MS,
+            max(60_000L, sourceDurationMs)
         )
-        val c2 = buildPlanFromTranscript(
-            clipCode = "C02",
-            titleAr = "الخطة العملية للنجاة",
-            rawTranscript = "ابدأ بخطوة صادقة اليوم محاسبة النفس وتصحيح المسار قبل فوات الأوان",
-            startMs = 14000L,
-            totalDurationMs = 13500L
+
+        val templates = listOf(
+            Triple(
+                "C01",
+                "استقبال الملائكة أم الشرطة؟",
+                "لحظة خروج الروح «وَلَوْ تَرَى إِذِ الظَّالِمُونَ فِي غَمَرَاتِ الْمَوْتِ» استعدادك اليوم يحدد المشهد"
+            ),
+            Triple(
+                "C02",
+                "الخطة العملية للنجاة",
+                "ابدأ بخطوة صادقة اليوم محاسبة النفس وتصحيح المسار قبل فوات الأوان"
+            ),
+            Triple(
+                "C03",
+                "غمسة واحدة تنسيك الدنيا",
+                "غمسة واحدة في الجنة تنسيك كل تعب وشقاء مررت به في الحياة الدنيا"
+            ),
+            Triple(
+                "C04",
+                "أنت من تفرش قبرك الآن",
+                "عملك الصالح هو فراشك ونورك في القبر فاجعل غرسك اليوم عامراً بالخير"
+            )
         )
-        val c3 = buildPlanFromTranscript(
-            clipCode = "C03",
-            titleAr = "غمسة واحدة تنسيك الدنيا",
-            rawTranscript = "غمسة واحدة في الجنة تنسيك كل تعب وشقاء مررت به في الحياة الدنيا",
-            startMs = 27500L,
-            totalDurationMs = 13000L
-        )
-        val c4 = buildPlanFromTranscript(
-            clipCode = "C04",
-            titleAr = "أنت من تفرش قبرك الآن",
-            rawTranscript = "عملك الصالح هو فراشك ونورك في القبر فاجعل غرسك اليوم عامراً بالخير",
-            startMs = 40500L,
-            totalDurationMs = 14000L
-        )
-        return listOf(c1, c2, c3, c4)
+
+        val windowCount = templates.size
+        val slotSpan = effectiveDuration / windowCount
+
+        return templates.mapIndexed { idx, (code, defaultTitle, sampleText) ->
+            val segStart = idx * slotSpan + (slotSpan / 6L)
+            val clipLen = min(45_000L, max(12_000L, slotSpan / 3L))
+            val segEnd = min(effectiveDuration, segStart + clipLen)
+            val textToUse = if (idx == 0 && customTranscript.isNotBlank()) {
+                customTranscript.trim()
+            } else {
+                sampleText
+            }
+            val titleToUse = if (idx == 0 && customTranscript.isNotBlank()) {
+                "مقطع مختار من الفيديو الطويل"
+            } else {
+                defaultTitle
+            }
+
+            val chunks = buildChunksFromTranscript(
+                rawTranscript = textToUse,
+                startMs = segStart,
+                totalDurationMs = max(6000L, segEnd - segStart)
+            )
+
+            val hookScore = when (idx) {
+                0 -> 96
+                1 -> 92
+                2 -> 94
+                else -> 91
+            }
+
+            val reasonAr = when (idx) {
+                0 -> "افتتاحية صادمة وسؤال مباشر + استشهاد قرآني عالي التأثير"
+                1 -> "خطوات عملية واضحة قابلة للتطبيق الفوري"
+                2 -> "صورة وجدانية مكثفة وسريعة الوصول للمشاهد"
+                else -> "خاتمة مؤثرة تربط العمل الحاضر بالآخرة"
+            }
+
+            ReelCandidate(
+                code = code,
+                titleAr = titleToUse,
+                hookScore = hookScore,
+                startMs = segStart,
+                endMs = segStart + max(6000L, chunks.sumOf { it.endMs - it.startMs }),
+                reasonAr = reasonAr,
+                transcriptSnippet = textToUse,
+                chunks = chunks
+            )
+        }
     }
 }

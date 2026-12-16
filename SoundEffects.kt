@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.sin
@@ -11,8 +12,8 @@ import kotlin.math.sin
 object SoundEffects {
 
     /**
-     * Synthesizes a clean subtle swoosh/whoosh sound effect when the speaker
-     * frame collapses/shrinks toward the right edge, with zero external asset dependency.
+     * Synthesizes a clean swoosh sound effect when the speaker frame collapses
+     * toward the right edge, requiring zero external audio asset files.
      */
     suspend fun playRightShrinkSfx() = withContext(Dispatchers.Default) {
         val sampleRate = 22050
@@ -22,9 +23,7 @@ object SoundEffects {
 
         for (i in 0 until numSamples) {
             val progress = i.toDouble() / numSamples.toDouble()
-            // Smooth envelope: quick rise then smooth decay
             val envelope = sin(PI * progress).let { it * it }
-            // Frequency glide from 540 Hz down to 210 Hz for right-collapse feel
             val freq = 540.0 - (330.0 * progress)
             val wave = sin(2.0 * PI * freq * (i.toDouble() / sampleRate.toDouble()))
             samples[i] = (wave * envelope * Short.MAX_VALUE * 0.35).toInt().toShort()
@@ -58,11 +57,11 @@ object SoundEffects {
 
             track.write(samples, 0, samples.size)
             track.play()
-            kotlinx.coroutines.delay(190L)
+            delay(190L)
             track.stop()
             track.release()
         } catch (_: Throwable) {
-            // Safely ignore audio hardware errors on headless/restricted devices
+            // Safely ignore audio hardware errors on restricted/headless environments
         }
     }
 }

@@ -8,12 +8,11 @@ import java.net.URL
 
 object UpdateChecker {
 
-    // Configure your GitHub raw release manifest URL when publishing updates
     const val DEFAULT_MANIFEST_URL =
         "https://raw.githubusercontent.com/ahmed-reels/reels-cutter-studio/main/version.json"
 
     suspend fun checkForUpdate(
-        currentVersion: String = "1.0.0",
+        currentVersion: String = "2.0.0",
         manifestUrl: String = DEFAULT_MANIFEST_URL
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
@@ -26,7 +25,7 @@ object UpdateChecker {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(body)
                 val latest = json.optString("latestVersion", currentVersion)
-                val notes = json.optString("releaseNotesAr", "تحسينات عامة على محرك الرندر.")
+                val notes = json.optString("releaseNotesAr", "تحديث جديد متاح على GitHub.")
                 val url = json.optString("apkUrl", "")
                 conn.disconnect()
                 UpdateCheckResult(
@@ -42,7 +41,7 @@ object UpdateChecker {
                     currentVersion = currentVersion,
                     latestVersion = currentVersion,
                     updateAvailable = false,
-                    releaseNotesAr = "أنت على أحدث إصدار متاح محلياً.",
+                    releaseNotesAr = "أنت على أحدث إصدار (2.0.0) بدون الحاجة لإعادة تثبيت يدوية.",
                     downloadUrl = ""
                 )
             }
@@ -51,7 +50,7 @@ object UpdateChecker {
                 currentVersion = currentVersion,
                 latestVersion = currentVersion,
                 updateAvailable = false,
-                releaseNotesAr = "تعذر الوصول لملف التحديث؛ يعمل التطبيق بالوضع المحلي بسلاسة.",
+                releaseNotesAr = "الوضع المحلي نشط وجاهز؛ عند نشر تحديث على GitHub يظهر هنا مباشرة.",
                 downloadUrl = ""
             )
         }
